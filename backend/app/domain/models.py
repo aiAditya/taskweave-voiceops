@@ -1,0 +1,241 @@
+from datetime import datetime
+from enum import Enum
+from typing import Any
+from pydantic import BaseModel, Field
+
+
+class WorkflowStatus(str, Enum):
+    PLANNING = "PLANNING"
+    NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    APPROVED = "APPROVED"
+    EXECUTED = "EXECUTED"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"
+
+
+class InputType(str, Enum):
+    VOICE = "VOICE"
+    TEXT = "TEXT"
+
+
+class DeliveryStatus(str, Enum):
+    DELIVERED = "DELIVERED"
+    PARTIAL = "PARTIAL"
+    DAMAGED = "DAMAGED"
+    REFUSED = "REFUSED"
+
+
+class DeliveryCondition(str, Enum):
+    GOOD = "GOOD"
+    DAMAGED = "DAMAGED"
+    PARTIAL = "PARTIAL"
+    REFUSED = "REFUSED"
+
+
+class TaskPriority(str, Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    URGENT = "URGENT"
+
+
+class TaskStatus(str, Enum):
+    OPEN = "OPEN"
+    IN_PROGRESS = "IN_PROGRESS"
+    DONE = "DONE"
+
+
+class NotificationChannel(str, Enum):
+    IN_APP_ALERT = "IN_APP_ALERT"
+    EMAIL_SIMULATED = "EMAIL_SIMULATED"
+    SLACK_SIMULATED = "SLACK_SIMULATED"
+
+
+class NotificationSeverity(str, Enum):
+    INFO = "INFO"
+    WARNING = "WARNING"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
+
+
+class TeamRole(str, Enum):
+    MANAGER = "MANAGER"
+    DISPATCHER = "DISPATCHER"
+    WAREHOUSE = "WAREHOUSE"
+    SUPPORT = "SUPPORT"
+
+
+class CustomerTier(str, Enum):
+    ENTERPRISE = "ENTERPRISE"
+    STANDARD = "STANDARD"
+
+
+# --- Synthetic Reference Entities ---
+
+class Customer(BaseModel):
+    customer_id: str
+    name: str
+    tier: CustomerTier
+    account_manager_id: str
+    sla_hours: int
+
+
+class Order(BaseModel):
+    order_id: str
+    order_code: str
+    customer_id: str
+    customer_name: str
+    expected_quantity: int
+    unit: str
+    item_summary: str
+    scheduled_date: str
+    status: str
+
+
+class TeamMember(BaseModel):
+    member_id: str
+    name: str
+    role: TeamRole
+    department: str
+    email: str
+
+
+# --- Agent Proposed Action Plan (Structured Output) ---
+
+class DeliveryRecordDraft(BaseModel):
+    order_id: str
+    order_code: str
+    customer_id: str
+    customer_name: str
+    status: DeliveryStatus
+    expected_quantity: int = Field(ge=0)
+    delivered_quantity: int = Field(ge=0)
+    discrepancy_quantity: int = Field(ge=0)
+    condition: DeliveryCondition
+    notes: str = ""
+
+
+class FollowUpTaskDraft(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    assignee_id: str
+    priority: TaskPriority = TaskPriority.MEDIUM
+    due_hours_from_now: int = Field(default=24, ge=1, le=720)
+
+
+class NotificationDraft(BaseModel):
+    recipient_id: str
+    channel: NotificationChannel = NotificationChannel.IN_APP_ALERT
+    severity: NotificationSeverity = NotificationSeverity.INFO
+    subject: str = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=1000)
+
+
+class ProposedActionPlan(BaseModel):
+    transcript: str
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    clarification_needed: bool = False
+    clarification_questions: list[str] = Field(default_factory=list)
+    validation_warnings: list[str] = Field(default_factory=list)
+    delivery_record: DeliveryRecordDraft | None = None
+    follow_up_tasks: list[FollowUpTaskDraft] = Field(default_factory=list)
+    notifications: list[NotificationDraft] = Field(default_factory=list)
+
+
+# --- Persisted Entities ---
+
+class DemoSession(BaseModel):
+    session_id: str
+    created_at: datetime
+    expires_at: datetime
+    max_workflows: int = 25
+    workflows_used: int = 0
+
+
+class ToolTraceEntry(BaseModel):
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int = 0
+
+
+class WorkflowRun(BaseModel):
+    workflow_id: str
+    status: WorkflowStatus
+    input_type: InputType
+    transcript: str = ""
+    confidence_score: float = 0.0
+    clarification_needed: bool = False
+    clarification_questions: list[str] = Field(default_factory=list)
+    validation_warnings: list[str] = Field(default_factory=list)
+    proposed_plan: ProposedActionPlan | None = None
+    approved_plan: ProposedActionPlan | None = None
+    tool_trace: list[ToolTraceEntry] = Field(default_factory=list)
+    error_message: str | None = None
+    created_at: datetime
+    executed_at: datetime | None = None
+
+
+class DeliveryRecord(BaseModel):
+    delivery_id: str
+    workflow_id: str
+    order_id: str
+    order_code: str
+    customer_id: str
+    customer_name: str
+    status: DeliveryStatus
+    expected_quantity: int
+    delivered_quantity: int
+    discrepancy_quantity: int
+    condition: DeliveryCondition
+    notes: str
+    created_at: datetime
+
+
+class FollowUpTask(BaseModel):
+    task_id: str
+    workflow_id: str
+    delivery_id: str | None = None
+    title: str
+    description: str
+    assignee_id: str
+    priority: TaskPriority
+    status: TaskStatus = TaskStatus.OPEN
+    due_at: datetime
+    created_at: datetime
+
+
+class NotificationRecord(BaseModel):
+    notification_id: str
+    workflow_id: str
+    recipient_id: str
+    channel: NotificationChannel
+    severity: NotificationSeverity
+    subject: str
+    message: str
+    status: str = "SENT_SIMULATED"
+    created_at: datetime
+
+
+class AuditLog(BaseModel):
+    audit_id: str
+    workflow_id: str
+    actor: str = "demo_operator"
+    action: str
+    created_entity_ids: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class CreatedRecordsSummary(BaseModel):
+    delivery_id: str | None = None
+    task_ids: list[str] = Field(default_factory=list)
+    notification_ids: list[str] = Field(default_factory=list)
+    audit_log_id: str
+
+
+class ExecutionResult(BaseModel):
+    workflow_id: str
+    status: WorkflowStatus
+    idempotent_replay: bool = False
+    created_records: CreatedRecordsSummary
+    executed_at: datetime

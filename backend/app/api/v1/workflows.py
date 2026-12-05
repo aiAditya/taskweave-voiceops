@@ -1,0 +1,130 @@
+from fastapi import APIRouter, Depends, File, UploadFile
+from pydantic import BaseModel, Field
+
+from app.dependencies import (
+    get_execution_service,
+    get_workflow_service,
+    rate_limit_planning,
+    require_session_id,
+)
+from app.domain.models import ExecutionResult, ProposedActionPlan, WorkflowRun
+from app.modules.execution.service import ExecutionService
+from app.modules.workflow.service import WorkflowService
+
+router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+
+class TextWorkflowRequest(BaseModel):
+    instruction: str = Field(min_length=3, max_length=2000)
+
+
+class ClarifyWorkflowRequest(BaseModel):
+    clarification_text: str = Field(min_length=1, max_length=2000)
+
+
+class ApproveWorkflowRequest(BaseModel):
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    approved_plan: ProposedActionPlan | None = None
+
+
+class RejectWorkflowRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post(
+    "/voice",
+    response_model=WorkflowRun,
+    dependencies=[Depends(rate_limit_planning)],
+)
+async def create_voice_workflow(
+    audio: UploadFile = File(...),
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> WorkflowRun:
+    audio_bytes = await audio.read()
+    return await service.submit_voice_workflow(
+        session_id=session_id,
+        audio_bytes=audio_bytes,
+        content_type=audio.content_type,
+    )
+
+
+@router.post(
+    "/text",
+    response_model=WorkflowRun,
+    dependencies=[Depends(rate_limit_planning)],
+)
+async def create_text_workflow(
+    payload: TextWorkflowRequest,
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> WorkflowRun:
+    return await service.submit_text_workflow(
+        session_id=session_id,
+        instruction=payload.instruction,
+    )
+
+
+@router.post(
+    "/{workflow_id}/clarify",
+    response_model=WorkflowRun,
+    dependencies=[Depends(rate_limit_planning)],
+)
+async def clarify_workflow(
+    workflow_id: str,
+    payload: ClarifyWorkflowRequest,
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> WorkflowRun:
+    return await service.clarify_workflow(
+        session_id=session_id,
+        workflow_id=workflow_id,
+        clarification_text=payload.clarification_text,
+    )
+
+
+@router.post("/{workflow_id}/approve", response_model=ExecutionResult)
+def approve_workflow(
+    workflow_id: str,
+    payload: ApproveWorkflowRequest,
+    session_id: str = Depends(require_session_id),
+    exec_service: ExecutionService = Depends(get_execution_service),
+) -> ExecutionResult:
+    return exec_service.execute_approved_plan(
+        session_id=session_id,
+        workflow_id=workflow_id,
+        idempotency_key=payload.idempotency_key,
+        edited_plan=payload.approved_plan,
+    )
+
+
+@router.post("/{workflow_id}/reject")
+def reject_workflow(
+    workflow_id: str,
+    payload: RejectWorkflowRequest | None = None,
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> dict:
+    wf = service.reject_workflow(
+        session_id=session_id,
+        workflow_id=workflow_id,
+        reason=payload.reason if payload else None,
+    )
+    return {"workflow_id": wf.workflow_id, "status": wf.status.value}
+
+
+@router.get("", response_model=list[WorkflowRun])
+def list_workflows(
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> list[WorkflowRun]:
+    return service.list_workflows(session_id)
+
+
+@router.get("/{workflow_id}", response_model=WorkflowRun)
+def get_workflow(
+    workflow_id: str,
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> WorkflowRun:
+    return service.get_workflow(session_id, workflow_id)

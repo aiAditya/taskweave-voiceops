@@ -1,0 +1,427 @@
+import { AlertTriangle, CheckCircle2, HelpCircle, Trash2, Wrench, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  DeliveryCondition,
+  DeliveryStatus,
+  NotificationChannel,
+  NotificationSeverity,
+  ProposedActionPlan,
+  ReferenceData,
+  TaskPriority,
+  WorkflowRun,
+} from "../types/workflow";
+
+interface Props {
+  workflow: WorkflowRun;
+  reference: ReferenceData | null;
+  busy: boolean;
+  onApprove: (workflowId: string, editedPlan: ProposedActionPlan) => void;
+  onReject: (workflowId: string) => void;
+  onClarify: (workflowId: string, text: string) => void;
+}
+
+export function PlanReviewCard({
+  workflow,
+  reference,
+  busy,
+  onApprove,
+  onReject,
+  onClarify,
+}: Props) {
+  const [plan, setPlan] = useState<ProposedActionPlan | null>(workflow.proposed_plan);
+  const [clarifyText, setClarifyText] = useState("");
+  const [showTrace, setShowTrace] = useState(false);
+
+  useEffect(() => {
+    setPlan(workflow.proposed_plan ? structuredClone(workflow.proposed_plan) : null);
+    setClarifyText("");
+  }, [workflow]);
+
+  const members = reference?.team_members ?? [];
+
+  if (workflow.status === "NEEDS_CLARIFICATION") {
+    return (
+      <section className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-5 shadow-xl">
+        <div className="flex items-start gap-3">
+          <HelpCircle className="mt-0.5 h-5 w-5 text-amber-400" />
+          <div className="flex-1">
+            <h3 className="text-base font-semibold text-amber-200">
+              Clarification Needed Before Planning
+            </h3>
+            <p className="mt-1 text-xs text-slate-300">
+              Transcript: <span className="italic">"{workflow.transcript}"</span>
+            </p>
+            <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-amber-100">
+              {workflow.clarification_questions.map((q, i) => (
+                <li key={i}>{q}</li>
+              ))}
+            </ul>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (clarifyText.trim()) onClarify(workflow.workflow_id, clarifyText.trim());
+              }}
+              className="mt-4 flex gap-2"
+            >
+              <input
+                type="text"
+                value={clarifyText}
+                onChange={(e) => setClarifyText(e.target.value)}
+                placeholder="Provide missing order code, customer, or quantity..."
+                className="flex-1 rounded-xl border border-amber-500/30 bg-slate-950/70 px-3.5 py-2 text-sm text-white focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={busy || !clarifyText.trim()}
+                className="rounded-xl bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                Submit Clarification
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onReject(workflow.workflow_id)}
+                className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (workflow.status !== "AWAITING_APPROVAL" || !plan) {
+    return null;
+  }
+
+  const updateDelivery = (patch: Partial<NonNullable<ProposedActionPlan["delivery_record"]>>) => {
+    if (!plan.delivery_record) return;
+    const next = { ...plan.delivery_record, ...patch };
+    next.discrepancy_quantity = Math.max(0, next.expected_quantity - next.delivered_quantity);
+    setPlan({ ...plan, delivery_record: next });
+  };
+
+  return (
+    <section className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 shadow-xl">
+      <div className="flex flex-col gap-2 border-b border-slate-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-white">
+              2. Human-in-the-Loop Plan Review
+            </h2>
+            <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
+              Confidence {Math.round(workflow.confidence_score * 100)}%
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-300">
+            Transcript: <span className="italic text-slate-200">"{workflow.transcript}"</span>
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowTrace(!showTrace)}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+        >
+          <Wrench className="h-3.5 w-3.5" />
+          {showTrace ? "Hide" : "Show"} Read-Only Tool Trace ({workflow.tool_trace.length})
+        </button>
+      </div>
+
+      {showTrace && (
+        <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
+          {workflow.tool_trace.map((t, idx) => (
+            <div key={idx} className="flex items-center justify-between py-1 font-mono text-slate-400">
+              <span>
+                <span className="text-emerald-400">READ</span> {t.tool}({JSON.stringify(t.args)})
+              </span>
+              <span>{t.duration_ms}ms</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {workflow.validation_warnings.length > 0 && (
+        <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <AlertTriangle className="h-4 w-4" />
+            Policy & Validation Warnings
+          </div>
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-amber-200">
+            {workflow.validation_warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-3">
+        {/* Delivery Record */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Delivery Record
+          </h3>
+          {plan.delivery_record ? (
+            <div className="mt-3 space-y-2.5 text-xs">
+              <div className="flex justify-between text-slate-300">
+                <span>Order:</span>
+                <span className="font-semibold text-white">
+                  {plan.delivery_record.order_code} ({plan.delivery_record.customer_name})
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="text-slate-400">Status</span>
+                  <select
+                    value={plan.delivery_record.status}
+                    onChange={(e) =>
+                      updateDelivery({ status: e.target.value as DeliveryStatus })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                  >
+                    <option value="DELIVERED">DELIVERED</option>
+                    <option value="PARTIAL">PARTIAL</option>
+                    <option value="DAMAGED">DAMAGED</option>
+                    <option value="REFUSED">REFUSED</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-slate-400">Condition</span>
+                  <select
+                    value={plan.delivery_record.condition}
+                    onChange={(e) =>
+                      updateDelivery({ condition: e.target.value as DeliveryCondition })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                  >
+                    <option value="GOOD">GOOD</option>
+                    <option value="DAMAGED">DAMAGED</option>
+                    <option value="PARTIAL">PARTIAL</option>
+                    <option value="REFUSED">REFUSED</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="text-slate-400">Delivered Qty</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={plan.delivery_record.delivered_quantity}
+                    onChange={(e) =>
+                      updateDelivery({ delivered_quantity: Number(e.target.value) || 0 })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                  />
+                </label>
+                <div className="block">
+                  <span className="text-slate-400">Expected / Short</span>
+                  <div className="mt-1 rounded-lg border border-slate-800 bg-slate-900/50 px-2 py-1.5 text-slate-300">
+                    {plan.delivery_record.expected_quantity} /{" "}
+                    <span className="text-amber-300">
+                      {plan.delivery_record.discrepancy_quantity} short
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <label className="block">
+                <span className="text-slate-400">Notes</span>
+                <textarea
+                  rows={2}
+                  value={plan.delivery_record.notes}
+                  onChange={(e) => updateDelivery({ notes: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                />
+              </label>
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-slate-500">No delivery record proposed.</p>
+          )}
+        </div>
+
+        {/* Follow-Up Tasks */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Follow-Up Tasks ({plan.follow_up_tasks.length})
+          </h3>
+          <div className="mt-3 space-y-3">
+            {plan.follow_up_tasks.map((task, idx) => (
+              <div key={idx} className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <input
+                    type="text"
+                    value={task.title}
+                    onChange={(e) => {
+                      const next = [...plan.follow_up_tasks];
+                      next[idx] = { ...task, title: e.target.value };
+                      setPlan({ ...plan, follow_up_tasks: next });
+                    }}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-medium text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = plan.follow_up_tasks.filter((_, i) => i !== idx);
+                      setPlan({ ...plan, follow_up_tasks: next });
+                    }}
+                    className="text-slate-500 hover:text-rose-400"
+                    title="Remove task"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={task.assignee_id}
+                    onChange={(e) => {
+                      const next = [...plan.follow_up_tasks];
+                      next[idx] = { ...task, assignee_id: e.target.value };
+                      setPlan({ ...plan, follow_up_tasks: next });
+                    }}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                  >
+                    {members.map((m) => (
+                      <option key={m.member_id} value={m.member_id}>
+                        {m.name} ({m.role})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={task.priority}
+                    onChange={(e) => {
+                      const next = [...plan.follow_up_tasks];
+                      next[idx] = { ...task, priority: e.target.value as TaskPriority };
+                      setPlan({ ...plan, follow_up_tasks: next });
+                    }}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="URGENT">URGENT</option>
+                  </select>
+                </div>
+              </div>
+            ))}
+            {plan.follow_up_tasks.length === 0 && (
+              <p className="text-xs text-slate-500">No follow-up tasks proposed.</p>
+            )}
+          </div>
+        </div>
+
+        {/* Manager Notifications */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Manager Notifications ({plan.notifications.length})
+          </h3>
+          <div className="mt-3 space-y-3">
+            {plan.notifications.map((n, idx) => (
+              <div key={idx} className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={n.recipient_id}
+                    onChange={(e) => {
+                      const next = [...plan.notifications];
+                      next[idx] = { ...n, recipient_id: e.target.value };
+                      setPlan({ ...plan, notifications: next });
+                    }}
+                    className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                  >
+                    {members.map((m) => (
+                      <option key={m.member_id} value={m.member_id}>
+                        {m.name} ({m.role})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={n.severity}
+                    onChange={(e) => {
+                      const next = [...plan.notifications];
+                      next[idx] = { ...n, severity: e.target.value as NotificationSeverity };
+                      setPlan({ ...plan, notifications: next });
+                    }}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                  >
+                    <option value="INFO">INFO</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = plan.notifications.filter((_, i) => i !== idx);
+                      setPlan({ ...plan, notifications: next });
+                    }}
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <select
+                  value={n.channel}
+                  onChange={(e) => {
+                    const next = [...plan.notifications];
+                    next[idx] = { ...n, channel: e.target.value as NotificationChannel };
+                    setPlan({ ...plan, notifications: next });
+                  }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-300"
+                >
+                  <option value="IN_APP_ALERT">IN_APP_ALERT</option>
+                  <option value="EMAIL_SIMULATED">EMAIL_SIMULATED</option>
+                  <option value="SLACK_SIMULATED">SLACK_SIMULATED</option>
+                </select>
+                <input
+                  type="text"
+                  value={n.subject}
+                  onChange={(e) => {
+                    const next = [...plan.notifications];
+                    next[idx] = { ...n, subject: e.target.value };
+                    setPlan({ ...plan, notifications: next });
+                  }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-medium text-white"
+                />
+                <textarea
+                  rows={2}
+                  value={n.message}
+                  onChange={(e) => {
+                    const next = [...plan.notifications];
+                    next[idx] = { ...n, message: e.target.value };
+                    setPlan({ ...plan, notifications: next });
+                  }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
+                />
+              </div>
+            ))}
+            {plan.notifications.length === 0 && (
+              <p className="text-xs text-slate-500">No notifications proposed.</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-slate-800 pt-4">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onReject(workflow.workflow_id)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-700 disabled:opacity-50"
+        >
+          <XCircle className="h-4 w-4 text-rose-400" />
+          Reject Plan
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onApprove(workflow.workflow_id, plan)}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500 disabled:opacity-50"
+        >
+          <CheckCircle2 className="h-4 w-4" />
+          {busy ? "Executing..." : "Approve & Execute"}
+        </button>
+      </div>
+    </section>
+  );
+}

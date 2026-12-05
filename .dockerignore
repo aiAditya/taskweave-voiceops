@@ -1,0 +1,28 @@
+.git
+.gitignore
+.github
+docs
+scripts
+README.md
+AGENTS.md
+cloudbuild.yaml
+
+# Python local artifacts
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/tests
+
+# Node local artifacts
+**/node_modules
+frontend/dist
+
+# Secrets & local env
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*service-account*.json
+**/*credentials*.json
