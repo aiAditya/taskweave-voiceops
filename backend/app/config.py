@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     gemini_max_output_tokens: int = 2048
     gemini_temperature: float = 0.1
-    agent_timeout_seconds: int = 25
+    agent_timeout_seconds: int = 55
 
     # Storage: "firestore" for GCP Cloud Firestore Native, "memory" for local offline dev/tests
     storage_backend: Literal["firestore", "memory"] = "firestore"

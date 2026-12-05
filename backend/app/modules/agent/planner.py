@@ -118,15 +118,22 @@ class AdkPlanningAgent:
         trace_sink: list[ToolTraceEntry] = []
         tools = build_read_only_tools(self._repo, session_id, trace_sink)
 
+        gen_config = types.GenerateContentConfig(
+            temperature=settings.gemini_temperature,
+            max_output_tokens=settings.gemini_max_output_tokens,
+            thinking_config=(
+                types.ThinkingConfig(thinking_budget=0)
+                if "2.5" in settings.gemini_model
+                else None
+            ),
+        )
+
         agent = LlmAgent(
             name="voiceops_planner",
             model=settings.gemini_model,
             instruction=SYSTEM_INSTRUCTION,
             tools=tools,
-            generate_content_config=types.GenerateContentConfig(
-                temperature=settings.gemini_temperature,
-                max_output_tokens=settings.gemini_max_output_tokens,
-            ),
+            generate_content_config=gen_config,
         )
 
         session_service = InMemorySessionService()

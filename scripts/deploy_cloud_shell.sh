@@ -6,7 +6,7 @@ REGION="${REGION:-asia-south1}"
 AR_REPO="${AR_REPO:-taskweave}"
 SERVICE_NAME="${SERVICE_NAME:-taskweave-voiceops}"
 RUNTIME_SA="${RUNTIME_SA:-taskweave-runtime@taskweave-voiceops.iam.gserviceaccount.com}"
-VERTEX_LOCATION="${VERTEX_LOCATION:-global}"
+VERTEX_LOCATION="${VERTEX_LOCATION:-us-central1}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 IMAGE_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD 2>/dev/null || echo latest)}"
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:${IMAGE_TAG}"
@@ -40,7 +40,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --memory=1Gi \
   --cpu=1 \
   --concurrency=20 \
-  --timeout=60 \
+  --timeout=90 \
   --set-env-vars="ENVIRONMENT=production,STORAGE_BACKEND=firestore,GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${VERTEX_LOCATION},GEMINI_MODEL=${GEMINI_MODEL}"
 
 SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --region="${REGION}" --format='value(status.url)')"
