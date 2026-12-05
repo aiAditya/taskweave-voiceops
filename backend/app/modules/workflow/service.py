@@ -2,10 +2,16 @@ import uuid
 from datetime import datetime, timezone
 
 from app.domain.exceptions import QuotaExceededError
-from app.domain.models import InputType, ProposedActionPlan, WorkflowRun, WorkflowStatus
+from app.domain.models import (
+    InputType,
+    ProposedActionPlan,
+    ToolTraceEntry,
+    WorkflowRun,
+    WorkflowStatus,
+)
 from app.domain.state_machine import validate_transition
 from app.modules.agent.planner import PlanningAgentProtocol
-from app.modules.execution.duplicate_guard import check_delivery_duplicate
+from app.modules.validation.service import compute_plan_hash, validate_plan
 from app.modules.voice.service import validate_audio_upload
 from app.repositories.firestore_repo import SessionRepository
 
@@ -20,26 +26,57 @@ class WorkflowService:
         if session.workflows_used >= session.max_workflows:
             raise QuotaExceededError(session.max_workflows)
 
-    def _enrich_duplicate_warnings(
-        self, session_id: str, plan: ProposedActionPlan
-    ) -> list[str]:
-        warnings = list(plan.validation_warnings)
-        if plan.delivery_record is None:
-            return warnings
-        orders = {o.order_id: o for o in self._repo.list_orders(session_id)}
-        order = orders.get(plan.delivery_record.order_id)
-        if not order:
-            return warnings
-        deliveries = self._repo.list_deliveries(session_id)
-        dup_reason = check_delivery_duplicate(
-            order=order,
-            delivered_quantity=plan.delivery_record.delivered_quantity,
-            condition=plan.delivery_record.condition,
-            existing_deliveries=deliveries,
+    def _finalize_plan(
+        self,
+        *,
+        session_id: str,
+        wf: WorkflowRun,
+        plan: ProposedActionPlan,
+        trace: list[ToolTraceEntry],
+        transcript: str,
+        bump_version: bool = False,
+    ) -> WorkflowRun:
+        normalized_plan, validation_result = validate_plan(
+            plan=plan,
+            transcript=transcript,
+            orders=self._repo.list_orders(session_id),
+            customers=self._repo.list_customers(session_id),
+            team_members=self._repo.list_team_members(session_id),
+            existing_deliveries=self._repo.list_deliveries(session_id),
         )
-        if dup_reason and not any(dup_reason in w for w in warnings):
-            warnings.insert(0, f"POSSIBLE DUPLICATE: {dup_reason}")
-        return warnings
+
+        clarification_questions = list(normalized_plan.clarification_questions)
+        needs_clarification = normalized_plan.clarification_needed
+        for err in validation_result.blocking_errors:
+            if err.code in {"ORDER_NOT_FOUND", "INVALID_QUANTITY"}:
+                needs_clarification = True
+                if err.message not in clarification_questions:
+                    clarification_questions.append(err.message)
+
+        target_status = (
+            WorkflowStatus.NEEDS_CLARIFICATION
+            if needs_clarification
+            else WorkflowStatus.AWAITING_APPROVAL
+        )
+        validate_transition(wf.workflow_id, wf.status, target_status)
+
+        next_version = (wf.plan_version + 1) if bump_version else 1
+        updated = wf.model_copy(
+            update={
+                "status": target_status,
+                "transcript": transcript,
+                "confidence_score": normalized_plan.confidence_score,
+                "clarification_needed": needs_clarification,
+                "clarification_questions": clarification_questions,
+                "validation_warnings": validation_result.warnings,
+                "validation_result": validation_result,
+                "plan_version": next_version,
+                "plan_hash": compute_plan_hash(normalized_plan),
+                "proposed_plan": normalized_plan,
+                "tool_trace": trace,
+            }
+        )
+        return self._repo.save_workflow(session_id, updated)
 
     async def submit_voice_workflow(
         self,
@@ -76,26 +113,13 @@ class WorkflowService:
             self._repo.save_workflow(session_id, failed)
             raise
 
-        target_status = (
-            WorkflowStatus.NEEDS_CLARIFICATION
-            if plan.clarification_needed
-            else WorkflowStatus.AWAITING_APPROVAL
+        return self._finalize_plan(
+            session_id=session_id,
+            wf=wf,
+            plan=plan,
+            trace=trace,
+            transcript=plan.transcript,
         )
-        validate_transition(wf.workflow_id, wf.status, target_status)
-
-        updated = wf.model_copy(
-            update={
-                "status": target_status,
-                "transcript": plan.transcript,
-                "confidence_score": plan.confidence_score,
-                "clarification_needed": plan.clarification_needed,
-                "clarification_questions": plan.clarification_questions,
-                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
-                "proposed_plan": plan,
-                "tool_trace": trace,
-            }
-        )
-        return self._repo.save_workflow(session_id, updated)
 
     async def submit_text_workflow(
         self,
@@ -129,26 +153,13 @@ class WorkflowService:
             self._repo.save_workflow(session_id, failed)
             raise
 
-        target_status = (
-            WorkflowStatus.NEEDS_CLARIFICATION
-            if plan.clarification_needed
-            else WorkflowStatus.AWAITING_APPROVAL
+        return self._finalize_plan(
+            session_id=session_id,
+            wf=wf,
+            plan=plan,
+            trace=trace,
+            transcript=plan.transcript or instruction,
         )
-        validate_transition(wf.workflow_id, wf.status, target_status)
-
-        updated = wf.model_copy(
-            update={
-                "status": target_status,
-                "transcript": plan.transcript or instruction,
-                "confidence_score": plan.confidence_score,
-                "clarification_needed": plan.clarification_needed,
-                "clarification_questions": plan.clarification_questions,
-                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
-                "proposed_plan": plan,
-                "tool_trace": trace,
-            }
-        )
-        return self._repo.save_workflow(session_id, updated)
 
     async def clarify_workflow(
         self,
@@ -178,24 +189,14 @@ class WorkflowService:
             self._repo.save_workflow(session_id, failed)
             raise
 
-        target_status = (
-            WorkflowStatus.NEEDS_CLARIFICATION
-            if plan.clarification_needed
-            else WorkflowStatus.AWAITING_APPROVAL
+        return self._finalize_plan(
+            session_id=session_id,
+            wf=planning_wf,
+            plan=plan,
+            trace=wf.tool_trace + trace,
+            transcript=f"{wf.transcript} | Clarification: {clarification_text}",
+            bump_version=True,
         )
-        updated = planning_wf.model_copy(
-            update={
-                "status": target_status,
-                "transcript": f"{wf.transcript} | Clarification: {clarification_text}",
-                "confidence_score": plan.confidence_score,
-                "clarification_needed": plan.clarification_needed,
-                "clarification_questions": plan.clarification_questions,
-                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
-                "proposed_plan": plan,
-                "tool_trace": wf.tool_trace + trace,
-            }
-        )
-        return self._repo.save_workflow(session_id, updated)
 
     def reject_workflow(
         self,

@@ -1,7 +1,12 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from app.domain.exceptions import DuplicateDeliveryError, PlanValidationError
+from app.domain.exceptions import (
+    DomainError,
+    DuplicateDeliveryError,
+    PlanValidationError,
+    StalePlanError,
+)
 from app.domain.models import (
     AuditLog,
     CreatedRecordsSummary,
@@ -14,7 +19,7 @@ from app.domain.models import (
     WorkflowStatus,
 )
 from app.domain.state_machine import validate_transition
-from app.modules.execution.duplicate_guard import check_delivery_duplicate
+from app.modules.validation.service import validate_plan
 from app.repositories.firestore_repo import SessionRepository
 
 
@@ -33,6 +38,8 @@ class ExecutionService:
         workflow_id: str,
         idempotency_key: str,
         edited_plan: ProposedActionPlan | None = None,
+        expected_plan_version: int | None = None,
+        expected_plan_hash: str | None = None,
     ) -> ExecutionResult:
         if not idempotency_key or len(idempotency_key.strip()) < 8:
             raise PlanValidationError("A valid idempotency_key (min 8 chars) is required.")
@@ -46,53 +53,23 @@ class ExecutionService:
         workflow = self._repo.get_workflow(session_id, workflow_id)
         validate_transition(workflow_id, workflow.status, WorkflowStatus.APPROVED)
 
+        if expected_plan_version is not None and expected_plan_version != workflow.plan_version:
+            raise StalePlanError(
+                f"Plan version mismatch: expected {expected_plan_version}, current is {workflow.plan_version}.",
+                details={
+                    "expected_plan_version": expected_plan_version,
+                    "current_plan_version": workflow.plan_version,
+                },
+            )
+        if expected_plan_hash is not None and workflow.plan_hash and expected_plan_hash != workflow.plan_hash:
+            raise StalePlanError(
+                "Plan hash mismatch: workflow plan has changed since it was loaded.",
+                details={"expected_plan_hash": expected_plan_hash},
+            )
+
         plan = edited_plan or workflow.proposed_plan
         if plan is None:
             raise PlanValidationError("Workflow has no proposed plan to execute.")
-
-        # 3. Deterministic referential integrity validation against session data
-        orders_by_id = {o.order_id: o for o in self._repo.list_orders(session_id)}
-        customers_by_id = {c.customer_id: c for c in self._repo.list_customers(session_id)}
-        members_by_id = {m.member_id: m for m in self._repo.list_team_members(session_id)}
-
-        if plan.delivery_record is not None:
-            dr = plan.delivery_record
-            if dr.order_id not in orders_by_id:
-                raise PlanValidationError(
-                    f"Order '{dr.order_id}' does not exist in this demo session.",
-                    details={"order_id": dr.order_id},
-                )
-            if dr.customer_id not in customers_by_id:
-                raise PlanValidationError(
-                    f"Customer '{dr.customer_id}' does not exist in this demo session.",
-                    details={"customer_id": dr.customer_id},
-                )
-            existing_deliveries = self._repo.list_deliveries(session_id)
-            dup_reason = check_delivery_duplicate(
-                order=orders_by_id[dr.order_id],
-                delivered_quantity=dr.delivered_quantity,
-                condition=dr.condition,
-                existing_deliveries=existing_deliveries,
-            )
-            if dup_reason:
-                raise DuplicateDeliveryError(
-                    dup_reason,
-                    details={"order_id": dr.order_id, "order_code": dr.order_code},
-                )
-
-        for idx, task in enumerate(plan.follow_up_tasks):
-            if task.assignee_id not in members_by_id:
-                raise PlanValidationError(
-                    f"Task #{idx + 1} assignee '{task.assignee_id}' does not exist in this demo session.",
-                    details={"assignee_id": task.assignee_id},
-                )
-
-        for idx, notif in enumerate(plan.notifications):
-            if notif.recipient_id not in members_by_id:
-                raise PlanValidationError(
-                    f"Notification #{idx + 1} recipient '{notif.recipient_id}' does not exist in this demo session.",
-                    details={"recipient_id": notif.recipient_id},
-                )
 
         if (
             plan.delivery_record is None
@@ -101,65 +78,90 @@ class ExecutionService:
         ):
             raise PlanValidationError("Approved plan contains no actionable records to execute.")
 
-        # 4. Construct deterministic persisted entities
+        # 3. Stage 2: Centralized deterministic validation before transaction
+        orders = self._repo.list_orders(session_id)
+        customers = self._repo.list_customers(session_id)
+        team_members = self._repo.list_team_members(session_id)
+        existing_deliveries = self._repo.list_deliveries(session_id)
+
+        normalized_plan, validation_result = validate_plan(
+            plan=plan,
+            transcript=workflow.transcript,
+            orders=orders,
+            customers=customers,
+            team_members=team_members,
+            existing_deliveries=existing_deliveries,
+        )
+
+        if not validation_result.valid:
+            first_err = validation_result.blocking_errors[0]
+            details = {
+                "blocking_errors": [e.model_dump(mode="json") for e in validation_result.blocking_errors]
+            }
+            if first_err.code == "DUPLICATE_DELIVERY":
+                raise DuplicateDeliveryError(first_err.message, details=details)
+            raise DomainError(
+                code=first_err.code,
+                message=first_err.message,
+                status_code=422,
+                details=details,
+            )
+
+        # 4. Construct deterministic persisted entities using authoritative derived values
         now = datetime.now(timezone.utc)
         delivery_entity: DeliveryRecord | None = None
         delivery_id: str | None = None
 
-        if plan.delivery_record is not None:
-            dr = plan.delivery_record
-            order = orders_by_id[dr.order_id]
-            customer = customers_by_id[dr.customer_id]
+        if normalized_plan.delivery_record is not None:
+            dr = normalized_plan.delivery_record
+            assert dr.delivered_quantity is not None
             delivery_id = f"del_{uuid.uuid4().hex[:12]}"
-            discrepancy = max(0, order.expected_quantity - dr.delivered_quantity)
             delivery_entity = DeliveryRecord(
                 delivery_id=delivery_id,
                 workflow_id=workflow_id,
-                order_id=order.order_id,
-                order_code=order.order_code,
-                customer_id=customer.customer_id,
-                customer_name=customer.name,
+                order_id=dr.order_id,
+                order_code=dr.order_code,
+                customer_id=dr.customer_id,
+                customer_name=dr.customer_name,
                 status=dr.status,
-                expected_quantity=order.expected_quantity,
+                expected_quantity=dr.expected_quantity,
                 delivered_quantity=dr.delivered_quantity,
-                discrepancy_quantity=discrepancy,
+                discrepancy_quantity=dr.discrepancy_quantity,
                 condition=dr.condition,
                 notes=dr.notes,
                 created_at=now,
             )
 
-        task_entities: list[FollowUpTask] = []
-        for task_draft in plan.follow_up_tasks:
-            task_entities.append(
-                FollowUpTask(
-                    task_id=f"task_{uuid.uuid4().hex[:12]}",
-                    workflow_id=workflow_id,
-                    delivery_id=delivery_id,
-                    title=task_draft.title,
-                    description=task_draft.description,
-                    assignee_id=task_draft.assignee_id,
-                    priority=task_draft.priority,
-                    status=TaskStatus.OPEN,
-                    due_at=now + timedelta(hours=task_draft.due_hours_from_now),
-                    created_at=now,
-                )
+        task_entities: list[FollowUpTask] = [
+            FollowUpTask(
+                task_id=f"task_{uuid.uuid4().hex[:12]}",
+                workflow_id=workflow_id,
+                delivery_id=delivery_id,
+                title=task_draft.title,
+                description=task_draft.description,
+                assignee_id=task_draft.assignee_id,
+                priority=task_draft.priority,
+                status=TaskStatus.OPEN,
+                due_at=now + timedelta(hours=task_draft.due_hours_from_now),
+                created_at=now,
             )
+            for task_draft in normalized_plan.follow_up_tasks
+        ]
 
-        notif_entities: list[NotificationRecord] = []
-        for notif_draft in plan.notifications:
-            notif_entities.append(
-                NotificationRecord(
-                    notification_id=f"notif_{uuid.uuid4().hex[:12]}",
-                    workflow_id=workflow_id,
-                    recipient_id=notif_draft.recipient_id,
-                    channel=notif_draft.channel,
-                    severity=notif_draft.severity,
-                    subject=notif_draft.subject,
-                    message=notif_draft.message,
-                    status="SENT_SIMULATED",
-                    created_at=now,
-                )
+        notif_entities: list[NotificationRecord] = [
+            NotificationRecord(
+                notification_id=f"notif_{uuid.uuid4().hex[:12]}",
+                workflow_id=workflow_id,
+                recipient_id=notif_draft.recipient_id,
+                channel=notif_draft.channel,
+                severity=notif_draft.severity,
+                subject=notif_draft.subject,
+                message=notif_draft.message,
+                status="SENT_SIMULATED",
+                created_at=now,
             )
+            for notif_draft in normalized_plan.notifications
+        ]
 
         summary = CreatedRecordsSummary(
             delivery_id=delivery_id,
@@ -180,7 +182,8 @@ class ExecutionService:
         updated_workflow = workflow.model_copy(
             update={
                 "status": WorkflowStatus.EXECUTED,
-                "approved_plan": plan,
+                "approved_plan": normalized_plan,
+                "validation_result": validation_result,
                 "executed_at": now,
             }
         )
@@ -193,7 +196,7 @@ class ExecutionService:
             executed_at=now,
         )
 
-        # 5. Atomic commit
+        # 5. Stage 3: Atomic commit with transactional duplicate/quantity re-verification
         self._repo.commit_execution(
             session_id=session_id,
             workflow=updated_workflow,

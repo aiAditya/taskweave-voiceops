@@ -99,9 +99,20 @@ export function PlanReviewCard({
   const updateDelivery = (patch: Partial<NonNullable<ProposedActionPlan["delivery_record"]>>) => {
     if (!plan.delivery_record) return;
     const next = { ...plan.delivery_record, ...patch };
-    next.discrepancy_quantity = Math.max(0, next.expected_quantity - next.delivered_quantity);
+    next.discrepancy_quantity = Math.max(
+      0,
+      next.expected_quantity - (next.delivered_quantity ?? 0)
+    );
     setPlan({ ...plan, delivery_record: next });
   };
+
+  const serverBlockingErrors = workflow.validation_result?.blocking_errors ?? [];
+  const hasInvalidEditedQty =
+    plan.delivery_record !== null &&
+    (plan.delivery_record.delivered_quantity === null ||
+      plan.delivery_record.delivered_quantity < 0 ||
+      plan.delivery_record.delivered_quantity > plan.delivery_record.expected_quantity);
+  const hasBlockingErrors = serverBlockingErrors.length > 0 || hasInvalidEditedQty;
 
   return (
     <section className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 shadow-xl">
@@ -111,9 +122,15 @@ export function PlanReviewCard({
             <h2 className="text-base font-semibold text-white">
               2. Human-in-the-Loop Plan Review
             </h2>
-            <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
-              Confidence {Math.round(workflow.confidence_score * 100)}%
-            </span>
+            {hasBlockingErrors ? (
+              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-300">
+                Blocked ({serverBlockingErrors.length || 1} Validation Error)
+              </span>
+            ) : (
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+                Business Validation Passed (v{workflow.plan_version})
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-300">
             Transcript: <span className="italic text-slate-200">"{workflow.transcript}"</span>
@@ -140,6 +157,28 @@ export function PlanReviewCard({
               <span>{t.duration_ms}ms</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {hasBlockingErrors && (
+        <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+            <XCircle className="h-4 w-4" />
+            Blocking Validation Errors (Approval Disabled)
+          </div>
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-rose-200">
+            {serverBlockingErrors.map((err, i) => (
+              <li key={i}>
+                <code className="font-mono text-rose-300">{err.code}</code>: {err.message}
+              </li>
+            ))}
+            {hasInvalidEditedQty && serverBlockingErrors.length === 0 && (
+              <li>
+                <code className="font-mono text-rose-300">INVALID_QUANTITY</code>: Delivered
+                quantity must be between 0 and {plan.delivery_record?.expected_quantity}.
+              </li>
+            )}
+          </ul>
         </div>
       )}
 
@@ -209,9 +248,11 @@ export function PlanReviewCard({
                   <input
                     type="number"
                     min={0}
-                    value={plan.delivery_record.delivered_quantity}
+                    value={plan.delivery_record.delivered_quantity ?? ""}
                     onChange={(e) =>
-                      updateDelivery({ delivered_quantity: Number(e.target.value) || 0 })
+                      updateDelivery({
+                        delivered_quantity: e.target.value === "" ? null : Number(e.target.value),
+                      })
                     }
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
                   />
@@ -414,7 +455,7 @@ export function PlanReviewCard({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || hasBlockingErrors}
           onClick={() => onApprove(workflow.workflow_id, plan)}
           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500 disabled:opacity-50"
         >

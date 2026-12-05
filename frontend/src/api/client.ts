@@ -99,13 +99,17 @@ export async function clarifyWorkflow(
 export async function approveWorkflow(
   workflowId: string,
   idempotencyKey: string,
-  approvedPlan: ProposedActionPlan
+  approvedPlan: ProposedActionPlan,
+  expectedPlanVersion?: number,
+  expectedPlanHash?: string
 ): Promise<ExecutionResult> {
   return apiFetch<ExecutionResult>(`/workflows/${workflowId}/approve`, {
     method: "POST",
     body: JSON.stringify({
       idempotency_key: idempotencyKey,
       approved_plan: approvedPlan,
+      expected_plan_version: expectedPlanVersion,
+      expected_plan_hash: expectedPlanHash,
     }),
   });
 }

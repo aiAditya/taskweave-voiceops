@@ -57,7 +57,7 @@ export interface DeliveryRecordDraft {
   customer_name: string;
   status: DeliveryStatus;
   expected_quantity: number;
-  delivered_quantity: number;
+  delivered_quantity: number | null;
   discrepancy_quantity: number;
   condition: DeliveryCondition;
   notes: string;
@@ -96,6 +96,19 @@ export interface ToolTraceEntry {
   duration_ms: number;
 }
 
+export interface ValidationIssue {
+  code: string;
+  message: string;
+  field: string | null;
+  blocking: boolean;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  blocking_errors: ValidationIssue[];
+  warnings: string[];
+}
+
 export interface WorkflowRun {
   workflow_id: string;
   status: WorkflowStatus;
@@ -105,6 +118,9 @@ export interface WorkflowRun {
   clarification_needed: boolean;
   clarification_questions: string[];
   validation_warnings: string[];
+  validation_result: ValidationResult | null;
+  plan_version: number;
+  plan_hash: string;
   proposed_plan: ProposedActionPlan | null;
   approved_plan: ProposedActionPlan | null;
   tool_trace: ToolTraceEntry[];

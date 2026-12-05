@@ -111,8 +111,8 @@ class DeliveryRecordDraft(BaseModel):
     customer_name: str
     status: DeliveryStatus
     expected_quantity: int = Field(ge=0)
-    delivered_quantity: int = Field(ge=0)
-    discrepancy_quantity: int = Field(ge=0)
+    delivered_quantity: int | None = None
+    discrepancy_quantity: int = Field(default=0, ge=0)
     condition: DeliveryCondition
     notes: str = ""
 
@@ -160,6 +160,19 @@ class ToolTraceEntry(BaseModel):
     duration_ms: int = 0
 
 
+class ValidationIssue(BaseModel):
+    code: str
+    message: str
+    field: str | None = None
+    blocking: bool = True
+
+
+class ValidationResult(BaseModel):
+    valid: bool
+    blocking_errors: list[ValidationIssue] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class WorkflowRun(BaseModel):
     workflow_id: str
     status: WorkflowStatus
@@ -169,6 +182,9 @@ class WorkflowRun(BaseModel):
     clarification_needed: bool = False
     clarification_questions: list[str] = Field(default_factory=list)
     validation_warnings: list[str] = Field(default_factory=list)
+    validation_result: ValidationResult | None = None
+    plan_version: int = 1
+    plan_hash: str = ""
     proposed_plan: ProposedActionPlan | None = None
     approved_plan: ProposedActionPlan | None = None
     tool_trace: list[ToolTraceEntry] = Field(default_factory=list)

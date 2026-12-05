@@ -2,6 +2,7 @@ import time
 from typing import Any, Callable
 
 from app.domain.models import ToolTraceEntry
+from app.modules.validation.service import normalize_order_code
 from app.repositories.firestore_repo import SessionRepository
 
 
@@ -23,21 +24,25 @@ def build_read_only_tools(
         t0 = time.perf_counter()
         orders = repo.list_orders(session_id)
         matches = []
-        code_q = (order_code or "").strip().lower()
+        raw_code = (order_code or "").strip()
+        norm_code = normalize_order_code(raw_code) if raw_code else None
         cust_q = (customer_name or "").strip().lower()
 
         for o in orders:
-            if code_q and code_q in o.order_code.lower():
-                matches.append(o.model_dump(mode="json"))
+            if raw_code:
+                if norm_code and o.order_code.upper() == norm_code.upper():
+                    matches.append(o.model_dump(mode="json"))
+                elif raw_code.lower() == o.order_code.lower():
+                    matches.append(o.model_dump(mode="json"))
             elif cust_q and cust_q in o.customer_name.lower():
                 matches.append(o.model_dump(mode="json"))
-            elif not code_q and not cust_q:
+            elif not raw_code and not cust_q:
                 matches.append(o.model_dump(mode="json"))
 
         trace_sink.append(
             ToolTraceEntry(
                 tool="lookup_order",
-                args={"order_code": order_code, "customer_name": customer_name},
+                args={"order_code": order_code, "normalized_code": norm_code, "customer_name": customer_name},
                 duration_ms=int((time.perf_counter() - t0) * 1000),
             )
         )
@@ -45,7 +50,10 @@ def build_read_only_tools(
             return {
                 "found": False,
                 "orders": [],
-                "message": "No matching order found in current session.",
+                "message": (
+                    f"Order '{norm_code or raw_code or customer_name}' was not found in this demo session. "
+                    "Do NOT substitute another order; request clarification."
+                ),
             }
         return {"found": True, "orders": matches}
 

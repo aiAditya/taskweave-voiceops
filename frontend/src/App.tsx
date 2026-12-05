@@ -68,6 +68,7 @@ export function App() {
   async function handleVoice(blob: Blob) {
     setBusy(true);
     setBanner(null);
+    setActiveWorkflow(null);
     try {
       const wf = await submitVoiceWorkflow(blob);
       setActiveWorkflow(wf);
@@ -82,6 +83,7 @@ export function App() {
   async function handleText(instruction: string) {
     setBusy(true);
     setBanner(null);
+    setActiveWorkflow(null);
     try {
       const wf = await submitTextWorkflow(instruction);
       setActiveWorkflow(wf);
@@ -112,7 +114,13 @@ export function App() {
     setBanner(null);
     try {
       const idemKey = crypto.randomUUID();
-      const res = await approveWorkflow(workflowId, idemKey, editedPlan);
+      const res = await approveWorkflow(
+        workflowId,
+        idemKey,
+        editedPlan,
+        activeWorkflow?.plan_version,
+        activeWorkflow?.plan_hash
+      );
       setActiveWorkflow(null);
       await refreshAll();
       setBanner({

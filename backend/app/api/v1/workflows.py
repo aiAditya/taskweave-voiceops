@@ -25,6 +25,8 @@ class ClarifyWorkflowRequest(BaseModel):
 class ApproveWorkflowRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=128)
     approved_plan: ProposedActionPlan | None = None
+    expected_plan_version: int | None = None
+    expected_plan_hash: str | None = None
 
 
 class RejectWorkflowRequest(BaseModel):
@@ -95,6 +97,8 @@ def approve_workflow(
         workflow_id=workflow_id,
         idempotency_key=payload.idempotency_key,
         edited_plan=payload.approved_plan,
+        expected_plan_version=payload.expected_plan_version,
+        expected_plan_hash=payload.expected_plan_hash,
     )
 
 
