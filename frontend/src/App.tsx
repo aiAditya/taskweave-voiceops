@@ -43,8 +43,8 @@ export function App() {
   const [banner, setBanner] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [sess, ref, dels, tks, notifs, auds] = await Promise.all([
-      ensureDemoSession(),
+    const sess = await ensureDemoSession();
+    const [ref, dels, tks, notifs, auds] = await Promise.all([
       fetchReferenceData(),
       fetchDeliveries(),
       fetchTasks(),
