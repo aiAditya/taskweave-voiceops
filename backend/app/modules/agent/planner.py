@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import json
 import os
@@ -90,14 +91,33 @@ def _extract_json_payload(raw_text: str) -> ProposedActionPlan:
     try:
         return ProposedActionPlan.model_validate_json(text)
     except Exception:
-        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if not match:
-            raise AgentUpstreamError("Planning agent did not return valid JSON.")
+        pass
+
+    decoder = json.JSONDecoder()
+    last_err: Exception | None = None
+    for idx, ch in enumerate(text):
+        if ch != "{":
+            continue
         try:
-            data = json.loads(match.group(0))
-            return ProposedActionPlan.model_validate(data)
+            obj, _end = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                return ProposedActionPlan.model_validate(obj)
         except Exception as exc:
-            raise AgentUpstreamError(f"Planning agent output failed schema validation: {exc}") from exc
+            last_err = exc
+            continue
+
+    # Fallback for single-quoted dict literals
+    for match in re.finditer(r"\{.*\}", text, flags=re.DOTALL):
+        try:
+            obj = ast.literal_eval(match.group(0))
+            if isinstance(obj, dict):
+                return ProposedActionPlan.model_validate(obj)
+        except Exception as exc:
+            last_err = exc
+
+    raise AgentUpstreamError(
+        f"Planning agent output failed schema validation: {last_err or 'no valid JSON object found'}"
+    )
 
 
 class AdkPlanningAgent:

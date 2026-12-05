@@ -213,3 +213,13 @@ def test_rate_limiter_enforces_limit():
     assert exc_info.value.status_code == 429
     assert exc_info.value.code == "RATE_LIMIT_EXCEEDED"
 
+
+def test_extract_json_payload_handles_leading_braces():
+    from app.modules.agent.planner import _extract_json_payload
+
+    raw = 'Here is the plan for {order}: ```json\n{"transcript": "test", "confidence_score": 0.9, "clarification_needed": false, "clarification_questions": [], "validation_warnings": [], "delivery_record": null, "follow_up_tasks": [], "notifications": []}\n```'
+    plan = _extract_json_payload(raw)
+    assert plan.transcript == "test"
+    assert plan.confidence_score == 0.9
+
+
