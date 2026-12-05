@@ -18,7 +18,7 @@ Guidelines for AI coding agents and Team Griddy engineers working in this reposi
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS (`frontend/`)
 - **Backend:** Python 3.12, FastAPI, Pydantic v2 (`backend/`)
-- **Agent & AI:** Google ADK (`google-adk`) + Gemini via Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `gemini-2.5-flash`)
+- **Agent & AI:** Google ADK (`google-adk`) + Gemini via Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `gemini-3.5-flash-lite`, `GOOGLE_CLOUD_LOCATION=global`)
 - **Database:** Cloud Firestore (Native Mode)
 - **Deployment:** Single Cloud Run container (`backend/Dockerfile` building frontend + backend)
 

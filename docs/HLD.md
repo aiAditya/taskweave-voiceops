@@ -29,7 +29,7 @@ To guarantee enterprise reliability and prevent unverified AI mutations, TaskWea
 2. **Read-Only AI, Deterministic Writes:** The Google ADK agent has **zero write tools**. All state mutations happen in deterministic Python services inside an atomic Firestore transaction.
 3. **Voice-First with Text Fallback:** Primary input is browser-recorded audio (`audio/webm` or `audio/wav`) sent directly to Gemini multimodal on Vertex AI for native speech understanding + intent extraction in one hop (with Web Speech / text input fallback for noisy environments or automated testing).
 4. **Zero-Registration Public Demo Isolation:** Hackathon reviewers land directly in an isolated `demo_session_id` pre-seeded with synthetic enterprise data, ensuring concurrent reviewers never collide.
-5. **Budget-Conscious ($100 GCP Credits):** Scale-to-zero Cloud Run, Firestore Native free-tier/pay-as-you-go, and Flash-tier Gemini model (`gemini-2.5-flash`) with per-session rate limits.
+5. **Budget-Conscious ($100 GCP Credits):** Scale-to-zero Cloud Run, Firestore Native free-tier/pay-as-you-go, and Flash-tier Gemini model (`gemini-3.5-flash-lite`) with per-session rate limits.
 
 ---
 
@@ -193,7 +193,7 @@ taskweave-voiceops/
   - Unauthenticated public access (`--allow-unauthenticated`) for hackathon reviewer access, protected at app layer by session isolation and rate limiting.
 - **Vertex AI**:
   - Uses Cloud Run default or dedicated least-privilege service account with `roles/aiplatform.user`.
-  - Model: `gemini-2.5-flash` (fast multimodal audio + structured JSON, ~10x–20x cheaper than Pro).
+  - Model: `gemini-3.5-flash-lite` (fast multimodal audio + structured JSON, ~10x–20x cheaper than Pro).
 - **Cloud Firestore (Native Mode)**:
   - Located in `nam5` or `us-central1`.
   - Service account granted `roles/datastore.user`.
@@ -203,7 +203,7 @@ taskweave-voiceops/
 | Resource | Expected Usage (Hackathon + Judging) | Estimated Cost |
 |---|---|---|
 | Cloud Run (`us-central1`, scale-to-zero) | ~20–50 active hours, <100k requests | \$0 – \$3 |
-| Vertex AI (`gemini-2.5-flash`, audio + text) | ~1,000–2,000 voice workflows (~2k tokens avg) | \$1 – \$5 |
+| Vertex AI (`gemini-3.5-flash-lite`, audio + text) | ~1,000–2,000 voice workflows (~2k tokens avg) | \$1 – \$5 |
 | Cloud Firestore (Native) | <50k reads/day, <20k writes/day (within free tier) | \$0 – \$1 |
 | Artifact Registry & Cloud Build | <2 GB container images, ~20 builds | \$0 – \$2 |
 | **Total Estimated Spend** | **Well within \$100 credits** | **< \$15** |

@@ -6,7 +6,7 @@ This document specifies the **Google ADK Planning Agent** (`voiceops_planner`), 
 
 ## 1. Agent Architecture Overview
 
-TaskWeave VoiceOps uses **one intelligent planning agent** built with **Google ADK** (`google-adk`) backed by **Gemini on Vertex AI** (`gemini-2.5-flash`).
+TaskWeave VoiceOps uses **one intelligent planning agent** built with **Google ADK** (`google-adk`) backed by **Gemini on Vertex AI** (`gemini-3.5-flash-lite`).
 
 - **Single Responsibility:** Convert natural spoken audio (or text fallback) into a grounded, validated `ProposedActionPlan`.
 - **Zero Side Effects:** The agent has **only read-only tools**. It cannot create deliveries, assign tasks, or send notifications.
@@ -15,8 +15,8 @@ TaskWeave VoiceOps uses **one intelligent planning agent** built with **Google A
 ### Vertex AI Configuration
 - `GOOGLE_GENAI_USE_VERTEXAI=TRUE`
 - `GOOGLE_CLOUD_PROJECT=<gcp-project-id>`
-- `GOOGLE_CLOUD_LOCATION=us-central1`
-- `GEMINI_MODEL=gemini-2.5-flash`
+- `GOOGLE_CLOUD_LOCATION=global`
+- `GEMINI_MODEL=gemini-3.5-flash-lite`
 - `max_output_tokens=2048`, `temperature=0.1` (low temperature for deterministic entity grounding and JSON adherence)
 
 ---

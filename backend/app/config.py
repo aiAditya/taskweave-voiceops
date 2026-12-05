@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     google_genai_use_vertexai: bool = True
     google_cloud_project: str = ""
     google_cloud_location: str = "global"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_thinking_level: str | None = None
     gemini_max_output_tokens: int = 2048
     gemini_temperature: float = 0.1
     agent_timeout_seconds: int = 55

@@ -63,6 +63,7 @@ Target configuration:
 - **Artifact Registry:** `asia-south1-docker.pkg.dev/taskweave-voiceops/taskweave/taskweave-voiceops`
 - **Runtime Service Account:** `taskweave-runtime@taskweave-voiceops.iam.gserviceaccount.com` (uses Application Default Credentials)
 - **Vertex AI Location:** `global` (configurable via `GOOGLE_CLOUD_LOCATION`)
+- **Model:** `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`)
 
 From Google Cloud Shell after cloning the repository:
 ```bash

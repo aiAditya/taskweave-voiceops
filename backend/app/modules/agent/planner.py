@@ -138,14 +138,17 @@ class AdkPlanningAgent:
         trace_sink: list[ToolTraceEntry] = []
         tools = build_read_only_tools(self._repo, session_id, trace_sink)
 
+        thinking_cfg = (
+            types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel(settings.gemini_thinking_level.upper())
+            )
+            if settings.gemini_thinking_level
+            else None
+        )
         gen_config = types.GenerateContentConfig(
             temperature=settings.gemini_temperature,
             max_output_tokens=settings.gemini_max_output_tokens,
-            thinking_config=(
-                types.ThinkingConfig(thinking_budget=0)
-                if "2.5" in settings.gemini_model
-                else None
-            ),
+            thinking_config=thinking_cfg,
         )
 
         agent = LlmAgent(
