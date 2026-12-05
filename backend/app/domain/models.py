@@ -87,6 +87,7 @@ class Order(BaseModel):
     customer_id: str
     customer_name: str
     expected_quantity: int
+    delivered_total: int = 0
     unit: str
     item_summary: str
     scheduled_date: str

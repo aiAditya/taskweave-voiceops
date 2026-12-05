@@ -79,3 +79,13 @@ class AgentUpstreamError(DomainError):
             message=message,
             status_code=502,
         )
+
+
+class DuplicateDeliveryError(DomainError):
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            code="DUPLICATE_DELIVERY_DETECTED",
+            message=message,
+            status_code=409,
+            details=details or {},
+        )

@@ -8,10 +8,15 @@ from typing import Any, Protocol
 
 from google.cloud import firestore
 
-from app.domain.exceptions import SessionNotFoundError, WorkflowNotFoundError
+from app.domain.exceptions import (
+    DuplicateDeliveryError,
+    SessionNotFoundError,
+    WorkflowNotFoundError,
+)
 from app.domain.models import (
     AuditLog,
     Customer,
+    DeliveryCondition,
     DeliveryRecord,
     DemoSession,
     ExecutionResult,
@@ -21,6 +26,10 @@ from app.domain.models import (
     TaskStatus,
     TeamMember,
     WorkflowRun,
+)
+from app.modules.execution.duplicate_guard import (
+    check_delivery_duplicate,
+    delivery_lock_id,
 )
 
 
@@ -131,6 +140,7 @@ class InMemorySessionRepository:
                 "team_members": {m.member_id: m for m in team_members},
                 "workflows": {},
                 "delivery_records": {},
+                "delivery_locks": {},
                 "follow_up_tasks": {},
                 "notifications": {},
                 "audit_logs": {},
@@ -159,6 +169,7 @@ class InMemorySessionRepository:
             for col in (
                 "workflows",
                 "delivery_records",
+                "delivery_locks",
                 "follow_up_tasks",
                 "notifications",
                 "audit_logs",
@@ -275,12 +286,52 @@ class InMemorySessionRepository:
     ) -> None:
         with self._lock:
             store = self._get_store(session_id)
+            if delivery:
+                order = store["orders"].get(delivery.order_id)
+                if order:
+                    existing_deliveries = list(store["delivery_records"].values())
+                    dup_reason = check_delivery_duplicate(
+                        order=order,
+                        delivered_quantity=delivery.delivered_quantity,
+                        condition=delivery.condition,
+                        existing_deliveries=existing_deliveries,
+                    )
+                    if dup_reason:
+                        raise DuplicateDeliveryError(
+                            dup_reason,
+                            details={
+                                "order_id": delivery.order_id,
+                                "order_code": delivery.order_code,
+                            },
+                        )
+                    lock_key = delivery_lock_id(
+                        delivery.order_id,
+                        delivery.delivered_quantity,
+                        delivery.condition,
+                    )
+                    if (
+                        delivery.condition != DeliveryCondition.GOOD
+                        and lock_key in store["delivery_locks"]
+                    ):
+                        raise DuplicateDeliveryError(
+                            f"Duplicate delivery lock already exists for {delivery.order_code}.",
+                            details={"order_id": delivery.order_id},
+                        )
+
             store["workflows"][workflow.workflow_id] = copy.deepcopy(workflow)
             if delivery:
                 store["delivery_records"][delivery.delivery_id] = copy.deepcopy(delivery)
                 order = store["orders"].get(delivery.order_id)
                 if order:
                     order.status = delivery.status.value
+                    order.delivered_total += delivery.delivered_quantity
+                if delivery.condition != DeliveryCondition.GOOD:
+                    lock_key = delivery_lock_id(
+                        delivery.order_id,
+                        delivery.delivered_quantity,
+                        delivery.condition,
+                    )
+                    store["delivery_locks"][lock_key] = delivery.delivery_id
             for task in tasks:
                 store["follow_up_tasks"][task.task_id] = copy.deepcopy(task)
             for notif in notifications:
@@ -345,6 +396,7 @@ class FirestoreSessionRepository:
             "team_members",
             "workflows",
             "delivery_records",
+            "delivery_locks",
             "follow_up_tasks",
             "notifications",
             "audit_logs",
@@ -487,6 +539,51 @@ class FirestoreSessionRepository:
 
         @firestore.transactional
         def _txn(txn: firestore.Transaction) -> None:
+            new_delivered_total: int | None = None
+            lock_ref: firestore.DocumentReference | None = None
+
+            if delivery:
+                order_ref = ref.collection("orders").document(delivery.order_id)
+                order_snap = order_ref.get(transaction=txn)
+                if order_snap.exists:
+                    order_obj = Order.model_validate(order_snap.to_dict())
+                    if (
+                        order_obj.delivered_total + delivery.delivered_quantity
+                        > order_obj.expected_quantity
+                    ):
+                        raise DuplicateDeliveryError(
+                            f"Over-delivery or duplicate detected: Order {order_obj.order_code} "
+                            f"already has {order_obj.delivered_total}/{order_obj.expected_quantity} "
+                            f"{order_obj.unit} recorded; adding {delivery.delivered_quantity} "
+                            "would exceed expected quantity.",
+                            details={
+                                "order_id": delivery.order_id,
+                                "order_code": order_obj.order_code,
+                            },
+                        )
+                    new_delivered_total = (
+                        order_obj.delivered_total + delivery.delivered_quantity
+                    )
+
+                if delivery.condition != DeliveryCondition.GOOD:
+                    lock_key = delivery_lock_id(
+                        delivery.order_id,
+                        delivery.delivered_quantity,
+                        delivery.condition,
+                    )
+                    lock_ref = ref.collection("delivery_locks").document(lock_key)
+                    lock_snap = lock_ref.get(transaction=txn)
+                    if lock_snap.exists:
+                        raise DuplicateDeliveryError(
+                            f"Duplicate delivery detected: Order {delivery.order_code} already "
+                            f"has a committed {delivery.condition.value} delivery for "
+                            f"{delivery.delivered_quantity} units.",
+                            details={
+                                "order_id": delivery.order_id,
+                                "order_code": delivery.order_code,
+                            },
+                        )
+
             txn.set(
                 ref.collection("workflows").document(workflow.workflow_id),
                 workflow.model_dump(mode="json"),
@@ -496,10 +593,23 @@ class FirestoreSessionRepository:
                     ref.collection("delivery_records").document(delivery.delivery_id),
                     delivery.model_dump(mode="json"),
                 )
+                order_update: dict[str, Any] = {"status": delivery.status.value}
+                if new_delivered_total is not None:
+                    order_update["delivered_total"] = new_delivered_total
                 txn.update(
                     ref.collection("orders").document(delivery.order_id),
-                    {"status": delivery.status.value},
+                    order_update,
                 )
+                if lock_ref is not None:
+                    txn.set(
+                        lock_ref,
+                        {
+                            "delivery_id": delivery.delivery_id,
+                            "workflow_id": workflow.workflow_id,
+                            "order_id": delivery.order_id,
+                            "created_at": delivery.created_at.isoformat(),
+                        },
+                    )
             for task in tasks:
                 txn.set(
                     ref.collection("follow_up_tasks").document(task.task_id),

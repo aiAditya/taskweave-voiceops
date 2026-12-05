@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from app.domain.exceptions import PlanValidationError
+from app.domain.exceptions import DuplicateDeliveryError, PlanValidationError
 from app.domain.models import (
     AuditLog,
     CreatedRecordsSummary,
@@ -14,6 +14,7 @@ from app.domain.models import (
     WorkflowStatus,
 )
 from app.domain.state_machine import validate_transition
+from app.modules.execution.duplicate_guard import check_delivery_duplicate
 from app.repositories.firestore_repo import SessionRepository
 
 
@@ -65,6 +66,18 @@ class ExecutionService:
                 raise PlanValidationError(
                     f"Customer '{dr.customer_id}' does not exist in this demo session.",
                     details={"customer_id": dr.customer_id},
+                )
+            existing_deliveries = self._repo.list_deliveries(session_id)
+            dup_reason = check_delivery_duplicate(
+                order=orders_by_id[dr.order_id],
+                delivered_quantity=dr.delivered_quantity,
+                condition=dr.condition,
+                existing_deliveries=existing_deliveries,
+            )
+            if dup_reason:
+                raise DuplicateDeliveryError(
+                    dup_reason,
+                    details={"order_id": dr.order_id, "order_code": dr.order_code},
                 )
 
         for idx, task in enumerate(plan.follow_up_tasks):

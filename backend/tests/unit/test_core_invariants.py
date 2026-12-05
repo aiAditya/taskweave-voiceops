@@ -223,3 +223,144 @@ def test_extract_json_payload_handles_leading_braces():
     assert plan.confidence_score == 0.9
 
 
+def test_duplicate_delivery_different_wording_warns_and_blocks(client_and_repo):
+    client, _repo = client_and_repo
+    sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+    headers = {"X-Demo-Session-Id": sid}
+
+    # 1. First workflow committed
+    wf1 = client.post(
+        "/api/v1/workflows/text",
+        headers=headers,
+        json={"instruction": "Order ORD-1042 delivered to Acme, 2 pallets damaged, 8 accepted."},
+    ).json()
+    assert client.post(
+        f"/api/v1/workflows/{wf1['workflow_id']}/approve",
+        headers=headers,
+        json={"idempotency_key": str(uuid.uuid4())},
+    ).status_code == 200
+
+    # 2. Second workflow with different wording for the same 8/10 DAMAGED event
+    wf2 = client.post(
+        "/api/v1/workflows/text",
+        headers=headers,
+        json={"instruction": "Acme Logistics Corp received 8 of 10 pallets on ORD-1042; 2 arrived damaged."},
+    ).json()
+    assert any("POSSIBLE DUPLICATE" in w for w in wf2["validation_warnings"])
+
+    # 3. Approval is blocked deterministically (409) with zero extra records created
+    dup_res = client.post(
+        f"/api/v1/workflows/{wf2['workflow_id']}/approve",
+        headers=headers,
+        json={"idempotency_key": str(uuid.uuid4())},
+    )
+    assert dup_res.status_code == 409
+    assert dup_res.json()["error"]["code"] == "DUPLICATE_DELIVERY_DETECTED"
+    assert len(client.get("/api/v1/records/deliveries", headers=headers).json()) == 1
+    assert len(client.get("/api/v1/records/tasks", headers=headers).json()) == 1
+    assert len(client.get("/api/v1/records/notifications", headers=headers).json()) == 1
+    assert len(client.get("/api/v1/records/audit-logs", headers=headers).json()) == 1
+
+
+def test_concurrent_approvals_only_one_commits():
+    from concurrent.futures import ThreadPoolExecutor
+    from app.domain.exceptions import DuplicateDeliveryError
+    from app.domain.models import InputType, WorkflowRun, WorkflowStatus
+    from datetime import datetime, timezone
+
+    repo = InMemorySessionRepository()
+    session = DemoSessionService(repo).create_session()
+    exec_service = ExecutionService(repo)
+    plan = _valid_plan()
+    now = datetime.now(timezone.utc)
+
+    wf1 = repo.save_workflow(
+        session.session_id,
+        WorkflowRun(
+            workflow_id="wf_conc_1",
+            status=WorkflowStatus.AWAITING_APPROVAL,
+            input_type=InputType.TEXT,
+            transcript="ORD-1042 8/10 damaged",
+            proposed_plan=plan,
+            created_at=now,
+        ),
+    )
+    wf2 = repo.save_workflow(
+        session.session_id,
+        WorkflowRun(
+            workflow_id="wf_conc_2",
+            status=WorkflowStatus.AWAITING_APPROVAL,
+            input_type=InputType.TEXT,
+            transcript="Acme 1042 2 pallets broken",
+            proposed_plan=plan,
+            created_at=now,
+        ),
+    )
+
+    def _approve(wf_id: str):
+        return exec_service.execute_approved_plan(
+            session_id=session.session_id,
+            workflow_id=wf_id,
+            idempotency_key=str(uuid.uuid4()),
+        )
+
+    outcomes = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(_approve, wf1.workflow_id), pool.submit(_approve, wf2.workflow_id)]
+        for f in futs:
+            try:
+                outcomes.append(("ok", f.result()))
+            except DuplicateDeliveryError as exc:
+                outcomes.append(("dup", exc))
+
+    assert len([o for o in outcomes if o[0] == "ok"]) == 1
+    assert len([o for o in outcomes if o[0] == "dup"]) == 1
+    assert len(repo.list_deliveries(session.session_id)) == 1
+    assert len(repo.list_tasks(session.session_id)) == 1
+    assert len(repo.list_notifications(session.session_id)) == 1
+    assert len(repo.list_audit_logs(session.session_id)) == 1
+
+
+def test_legitimate_subsequent_partial_and_replacement_deliveries(client_and_repo):
+    client, _repo = client_and_repo
+    sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+    headers = {"X-Demo-Session-Id": sid}
+
+    # 1. Initial partial/damaged delivery: 8/10 on ORD-1042
+    wf1 = client.post(
+        "/api/v1/workflows/text",
+        headers=headers,
+        json={"instruction": "ORD-1042 8/10 damaged"},
+    ).json()
+    assert client.post(
+        f"/api/v1/workflows/{wf1['workflow_id']}/approve",
+        headers=headers,
+        json={"idempotency_key": str(uuid.uuid4())},
+    ).status_code == 200
+
+    # 2. Legitimate replacement delivery: remaining 2/10 in GOOD condition
+    wf2 = client.post(
+        "/api/v1/workflows/text",
+        headers=headers,
+        json={"instruction": "Replacement 2 pallets for ORD-1042 delivered in good condition"},
+    ).json()
+    replacement_plan = _valid_plan().model_dump(mode="json")
+    replacement_plan["delivery_record"].update(
+        {
+            "status": "DELIVERED",
+            "delivered_quantity": 2,
+            "discrepancy_quantity": 0,
+            "condition": "GOOD",
+            "notes": "Replacement 2 pallets delivered.",
+        }
+    )
+    rep_res = client.post(
+        f"/api/v1/workflows/{wf2['workflow_id']}/approve",
+        headers=headers,
+        json={"idempotency_key": str(uuid.uuid4()), "approved_plan": replacement_plan},
+    )
+    assert rep_res.status_code == 200
+    assert len(client.get("/api/v1/records/deliveries", headers=headers).json()) == 2
+
+
+

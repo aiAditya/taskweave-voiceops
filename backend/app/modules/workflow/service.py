@@ -2,9 +2,10 @@ import uuid
 from datetime import datetime, timezone
 
 from app.domain.exceptions import QuotaExceededError
-from app.domain.models import InputType, WorkflowRun, WorkflowStatus
+from app.domain.models import InputType, ProposedActionPlan, WorkflowRun, WorkflowStatus
 from app.domain.state_machine import validate_transition
 from app.modules.agent.planner import PlanningAgentProtocol
+from app.modules.execution.duplicate_guard import check_delivery_duplicate
 from app.modules.voice.service import validate_audio_upload
 from app.repositories.firestore_repo import SessionRepository
 
@@ -18,6 +19,27 @@ class WorkflowService:
         session = self._repo.get_session(session_id)
         if session.workflows_used >= session.max_workflows:
             raise QuotaExceededError(session.max_workflows)
+
+    def _enrich_duplicate_warnings(
+        self, session_id: str, plan: ProposedActionPlan
+    ) -> list[str]:
+        warnings = list(plan.validation_warnings)
+        if plan.delivery_record is None:
+            return warnings
+        orders = {o.order_id: o for o in self._repo.list_orders(session_id)}
+        order = orders.get(plan.delivery_record.order_id)
+        if not order:
+            return warnings
+        deliveries = self._repo.list_deliveries(session_id)
+        dup_reason = check_delivery_duplicate(
+            order=order,
+            delivered_quantity=plan.delivery_record.delivered_quantity,
+            condition=plan.delivery_record.condition,
+            existing_deliveries=deliveries,
+        )
+        if dup_reason and not any(dup_reason in w for w in warnings):
+            warnings.insert(0, f"POSSIBLE DUPLICATE: {dup_reason}")
+        return warnings
 
     async def submit_voice_workflow(
         self,
@@ -68,7 +90,7 @@ class WorkflowService:
                 "confidence_score": plan.confidence_score,
                 "clarification_needed": plan.clarification_needed,
                 "clarification_questions": plan.clarification_questions,
-                "validation_warnings": plan.validation_warnings,
+                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
                 "proposed_plan": plan,
                 "tool_trace": trace,
             }
@@ -121,7 +143,7 @@ class WorkflowService:
                 "confidence_score": plan.confidence_score,
                 "clarification_needed": plan.clarification_needed,
                 "clarification_questions": plan.clarification_questions,
-                "validation_warnings": plan.validation_warnings,
+                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
                 "proposed_plan": plan,
                 "tool_trace": trace,
             }
@@ -168,7 +190,7 @@ class WorkflowService:
                 "confidence_score": plan.confidence_score,
                 "clarification_needed": plan.clarification_needed,
                 "clarification_questions": plan.clarification_questions,
-                "validation_warnings": plan.validation_warnings,
+                "validation_warnings": self._enrich_duplicate_warnings(session_id, plan),
                 "proposed_plan": plan,
                 "tool_trace": wf.tool_trace + trace,
             }

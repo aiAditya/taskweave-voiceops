@@ -107,6 +107,7 @@ def build_read_only_tools(
             if len(filtered) >= max(1, min(limit, 20)):
                 break
 
+        total_delivered = sum(d.delivered_quantity for d in deliveries if not order_id or d.order_id == order_id)
         trace_sink.append(
             ToolTraceEntry(
                 tool="get_recent_deliveries",
@@ -114,7 +115,10 @@ def build_read_only_tools(
                 duration_ms=int((time.perf_counter() - t0) * 1000),
             )
         )
-        return {"deliveries": filtered}
+        return {
+            "deliveries": filtered,
+            "total_delivered_for_order": total_delivered if order_id else None,
+        }
 
     def check_delivery_policy(
         discrepancy_quantity: int,
