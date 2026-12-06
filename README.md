@@ -65,8 +65,4 @@ Target configuration:
 - **Vertex AI Location:** `global` (configurable via `GOOGLE_CLOUD_LOCATION`)
 - **Model:** `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`)
 
-From Google Cloud Shell after cloning the repository:
-```bash
-chmod +x scripts/deploy_cloud_shell.sh
-./scripts/deploy_cloud_shell.sh
-```
+Use the [authenticated smoke and production promotion runbook](docs/RELEASE_RUNBOOK.md). It builds only committed source, deploys the candidate to the separate IAM-restricted smoke service, and records the tested image digest.

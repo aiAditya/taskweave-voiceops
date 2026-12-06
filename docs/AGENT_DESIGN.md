@@ -136,7 +136,7 @@ Evaluates deterministic company SOPs (e.g., when a manager escalation or replace
   {
     "requires_manager_escalation": true,
     "recommended_severity": "HIGH",
-    "required_follow_ups": ["Create replacement/credit review task within 4h SLA"],
+    "recommended_follow_ups": ["Create replacement/credit review task within 4h SLA"],
     "policy_code": "SOP-SHORTAGE-ENT-01"
   }
   ```

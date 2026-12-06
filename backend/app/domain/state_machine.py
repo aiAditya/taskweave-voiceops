@@ -12,6 +12,7 @@ ALLOWED_TRANSITIONS: dict[WorkflowStatus, set[WorkflowStatus]] = {
         WorkflowStatus.REJECTED,
     },
     WorkflowStatus.AWAITING_APPROVAL: {
+        WorkflowStatus.PLANNING,
         WorkflowStatus.APPROVED,
         WorkflowStatus.REJECTED,
     },

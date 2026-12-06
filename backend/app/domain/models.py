@@ -3,6 +3,9 @@ from enum import Enum
 from typing import Any
 from pydantic import BaseModel, Field
 
+from app.domain.delivery_quantities import reported_delivery_quantity
+from app.domain.order_codes import order_references
+
 
 class WorkflowStatus(str, Enum):
     PLANNING = "PLANNING"
@@ -111,7 +114,7 @@ class DeliveryRecordDraft(BaseModel):
     customer_name: str
     status: DeliveryStatus
     expected_quantity: int = Field(ge=0)
-    delivered_quantity: int | None = None
+    delivered_quantity: int | None = Field(default=None, strict=True)
     discrepancy_quantity: int = Field(default=0, ge=0)
     condition: DeliveryCondition
     notes: str = ""
@@ -178,6 +181,8 @@ class WorkflowRun(BaseModel):
     status: WorkflowStatus
     input_type: InputType
     transcript: str = ""
+    raw_instruction: str | None = None
+    clarifications: list[str] = Field(default_factory=list)
     confidence_score: float = 0.0
     clarification_needed: bool = False
     clarification_questions: list[str] = Field(default_factory=list)
@@ -191,6 +196,26 @@ class WorkflowRun(BaseModel):
     error_message: str | None = None
     created_at: datetime
     executed_at: datetime | None = None
+
+
+    @property
+    def order_authority(self) -> tuple[list[str], bool]:
+        for clarification in reversed(self.clarifications):
+            references = order_references(clarification, clarification=True)
+            if references[0] or references[1]:
+                return references
+        return order_references(self.raw_instruction if self.raw_instruction is not None else self.transcript)
+
+
+    @property
+    def quantity_authority(self) -> tuple[int | None, bool]:
+        if self.input_type != InputType.TEXT:
+            return None, False
+        for report in reversed(self.clarifications):
+            quantity, ambiguous = reported_delivery_quantity(report, clarification=True)
+            if quantity is not None or ambiguous:
+                return quantity, ambiguous
+        return reported_delivery_quantity(self.raw_instruction or "")
 
 
 class DeliveryRecord(BaseModel):

@@ -29,7 +29,7 @@ flowchart LR
 
 | Module | Path | Responsibility |
 |---|---|---|
-| **DemoSessionModule** | `app/modules/demo_session/` | Generates UUIDv4 `demo_session_id`, seeds synthetic enterprise dataset (`customers`, `orders`, `team_members`, `policies`), supports one-click session reset, enforces session expiry/TTL. |
+| **DemoSessionModule** | `app/modules/demo_session/` | Generates UUIDv4 `demo_session_id`, seeds synthetic enterprise dataset (`customers`, `orders`, `team_members`, `policies`), starts a fresh session on reset, and enforces API expiry without physically deleting old records. |
 | **VoiceIngestModule** | `app/modules/voice/` | Validates uploaded audio (`Content-Type`, magic bytes/extension, ≤ 5 MB), normalizes audio payload for Vertex AI inline `Part.from_bytes(...)`, and handles text-input fallback. |
 | **PlanningAgentModule** | `app/modules/agent/` | Configures the single Google ADK `LlmAgent` with Gemini on Vertex AI, injects `session_id`-bound read-only tools, enforces structured output (`ProposedActionPlan`), and extracts tool-call audit trace. |
 | **WorkflowModule** | `app/modules/workflow/` | Manages workflow lifecycle (`PLANNING -> AWAITING_APPROVAL / NEEDS_CLARIFICATION -> APPROVED -> EXECUTED / REJECTED / FAILED`), stores plan versions, and enforces state transition guards. |
@@ -107,7 +107,7 @@ The `ExecutionService` is the **only** component allowed to write business entit
 The UI is a clean, single-page operations console designed for a 3-minute hackathon demo:
 
 1. **`DemoSessionBar`:**
-   - Displays active `demo_session_id` (short badge), workflow quota (`3 / 25`), and a **"Reset Demo Data"** button (`POST /api/v1/demo-sessions/reset`).
+   - Displays active `demo_session_id` (short badge), model-call allowance (`3 / 25`), and a **"Reset Demo Data"** button (`POST /api/v1/demo-sessions/reset`).
    - Includes **One-Click Sample Voice/Text Scenarios** (e.g., *"Damaged Shipment"*, *"Partial Delivery + Escalation"*, *"Standard Sign-off"*) so reviewers without a microphone can test immediately.
 2. **`VoiceRecorder`:**
    - Uses browser `MediaRecorder` API (`audio/webm;codecs=opus` fallback to `audio/mp4` for Safari).

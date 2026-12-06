@@ -114,6 +114,8 @@ export interface WorkflowRun {
   status: WorkflowStatus;
   input_type: "VOICE" | "TEXT";
   transcript: string;
+  raw_instruction: string | null;
+  clarifications: string[];
   confidence_score: number;
   clarification_needed: boolean;
   clarification_questions: string[];

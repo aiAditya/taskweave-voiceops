@@ -2,7 +2,8 @@ import time
 from typing import Any, Callable
 
 from app.domain.models import ToolTraceEntry
-from app.modules.validation.service import normalize_order_code
+from app.domain.order_codes import normalize_order_code
+from app.modules.validation.service import requires_manager_escalation
 from app.repositories.firestore_repo import SessionRepository
 
 
@@ -138,7 +139,7 @@ def build_read_only_tools(
         cond = condition.strip().upper()
         tier = customer_tier.strip().upper()
 
-        requires_escalation = discrepancy_quantity > 0 or cond in {"DAMAGED", "PARTIAL", "REFUSED"}
+        requires_escalation = requires_manager_escalation(discrepancy_quantity, cond, tier)
         if cond == "REFUSED" or (tier == "ENTERPRISE" and discrepancy_quantity > 0):
             severity = "HIGH"
             policy_code = "SOP-SHORTAGE-ENT-01"
@@ -166,7 +167,7 @@ def build_read_only_tools(
         return {
             "requires_manager_escalation": requires_escalation,
             "recommended_severity": severity,
-            "required_follow_ups": follow_ups,
+            "recommended_follow_ups": follow_ups,
             "policy_code": policy_code,
         }
 

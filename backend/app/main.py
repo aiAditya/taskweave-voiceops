@@ -46,6 +46,17 @@ app.include_router(demo_sessions.router, prefix="/api/v1")
 app.include_router(workflows.router, prefix="/api/v1")
 app.include_router(records.router, prefix="/api/v1")
 
+def resolve_static_path(root: Path, requested_path: str) -> Path:
+    root = root.resolve()
+    try:
+        candidate = (root / requested_path).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    if not candidate.is_relative_to(root):
+        raise HTTPException(status_code=404, detail="File not found")
+    return candidate
+
+
 # Serve built React SPA when packaged in the Cloud Run container
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
@@ -57,7 +68,7 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
     async def serve_spa(full_path: str) -> FileResponse:
         if full_path == "api" or full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
-        candidate = STATIC_DIR / full_path
+        candidate = resolve_static_path(STATIC_DIR, full_path)
         if full_path and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(STATIC_DIR / "index.html"))
+        return FileResponse(str(resolve_static_path(STATIC_DIR, "index.html")))

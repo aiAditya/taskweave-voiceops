@@ -1,6 +1,8 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,7 +35,8 @@ from app.main import app
 from app.modules.agent.tools import build_read_only_tools
 from app.modules.demo_session.service import DemoSessionService
 from app.modules.execution.service import ExecutionService
-from app.modules.validation.service import normalize_order_code
+from app.domain.order_codes import normalize_order_code
+from app.modules.validation.service import compute_plan_hash
 from app.modules.workflow.service import WorkflowService
 from app.repositories.firestore_repo import InMemorySessionRepository
 
@@ -122,10 +125,23 @@ def _setup_client(plan_fn):
     return TestClient(app), repo
 
 
+
+def _approve(client, url, *, headers, json):
+    reviewed = client.get(url.removesuffix("/approve"), headers=headers)
+    assert reviewed.status_code == 200
+    revision = reviewed.json()
+    return client.post(url, headers=headers, json={
+        "expected_plan_version": revision["plan_version"],
+        "expected_plan_hash": revision["plan_hash"],
+        **json,
+    })
+
+
 def test_01_order_1044_normalization_and_lookup():
     assert normalize_order_code("order 1044") == "ORD-1044"
     assert normalize_order_code("ORD1044") == "ORD-1044"
     assert normalize_order_code("ORD-1044") == "ORD-1044"
+    assert normalize_order_code("order id # 1044") == "ORD-1044"
 
     repo = InMemorySessionRepository()
     session = DemoSessionService(repo).create_session()
@@ -162,7 +178,7 @@ def test_02_order_1044_never_silently_resolves_to_1042():
         codes = [e["code"] for e in wf["validation_result"]["blocking_errors"]]
         assert "ORDER_ID_MISMATCH" in codes
 
-        app_res = client.post(
+        app_res = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -266,7 +282,7 @@ def test_05_delivery_50_against_10_blocked():
             e["code"] == "QUANTITY_EXCEEDS_EXPECTED"
             for e in wf["validation_result"]["blocking_errors"]
         )
-        res = client.post(
+        res = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -332,7 +348,7 @@ def test_08_equivalent_duplicate_commands_blocked():
             headers=headers,
             json={"instruction": "ORD-1042 8/10 pallets delivered, 2 damaged"},
         ).json()
-        assert client.post(
+        assert _approve(client,
             f"/api/v1/workflows/{wf1['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -347,7 +363,7 @@ def test_08_equivalent_duplicate_commands_blocked():
             e["code"] == "DUPLICATE_DELIVERY"
             for e in wf2["validation_result"]["blocking_errors"]
         )
-        dup_res = client.post(
+        dup_res = _approve(client,
             f"/api/v1/workflows/{wf2['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -378,7 +394,7 @@ def test_09_legitimate_subsequent_partial_deliveries_supported():
             headers=headers,
             json={"instruction": "First truck delivered 6 pallets for ORD-1042"},
         ).json()
-        assert client.post(
+        assert _approve(client,
             f"/api/v1/workflows/{wf1['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -390,7 +406,7 @@ def test_09_legitimate_subsequent_partial_deliveries_supported():
             json={"instruction": "Second truck delivered 4 pallets for ORD-1042"},
         ).json()
         assert wf2["validation_result"]["valid"] is True
-        res2 = client.post(
+        res2 = _approve(client,
             f"/api/v1/workflows/{wf2['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -421,17 +437,23 @@ def test_10_concurrent_approvals_cannot_exceed_authorized_quantity():
                 workflow_id=wid,
                 status=WorkflowStatus.AWAITING_APPROVAL,
                 input_type=InputType.TEXT,
-                transcript="ORD-1042 6 pallets",
+                transcript="ORD-1042 delivered 6 pallets",
+                raw_instruction="ORD-1042 delivered 6 pallets",
                 proposed_plan=plan,
+                plan_hash=compute_plan_hash(plan),
                 created_at=now,
             ),
         )
 
+    barrier = Barrier(2)
+
     def _run(wid: str):
+        barrier.wait(timeout=5)
         return exec_svc.execute_approved_plan(
             session_id=session.session_id,
             workflow_id=wid,
             idempotency_key=str(uuid.uuid4()),
+            expected_plan_version=1, expected_plan_hash=compute_plan_hash(plan),
         )
 
     ok_count, err_count = 0, 0
@@ -456,15 +478,15 @@ def test_11_repeated_approval_remains_idempotent():
         wf = client.post(
             "/api/v1/workflows/text",
             headers=headers,
-            json={"instruction": "ORD-1042 8/10 damaged"},
+            json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
         ).json()
         key = str(uuid.uuid4())
-        r1 = client.post(
+        r1 = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": key},
         ).json()
-        r2 = client.post(
+        r2 = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": key},
@@ -484,11 +506,11 @@ def test_12_edited_invalid_plan_and_stale_version_rejected():
         wf = client.post(
             "/api/v1/workflows/text",
             headers=headers,
-            json={"instruction": "ORD-1042 8/10 damaged"},
+            json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
         ).json()
 
         # Stale plan version -> 409 STALE_PLAN
-        stale = client.post(
+        stale = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4()), "expected_plan_version": 99},
@@ -499,7 +521,7 @@ def test_12_edited_invalid_plan_and_stale_version_rejected():
         # Edited invalid quantity -> 422 QUANTITY_EXCEEDS_EXPECTED
         bad_plan = wf["proposed_plan"]
         bad_plan["delivery_record"]["delivered_quantity"] = 25
-        bad_res = client.post(
+        bad_res = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4()), "approved_plan": bad_plan},
@@ -518,7 +540,7 @@ def test_13_rejected_workflow_never_creates_records():
         wf = client.post(
             "/api/v1/workflows/text",
             headers=headers,
-            json={"instruction": "ORD-1042 8/10 damaged"},
+            json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
         ).json()
         rej = client.post(
             f"/api/v1/workflows/{wf['workflow_id']}/reject",
@@ -544,13 +566,13 @@ def test_14_mandatory_manager_escalation_cannot_be_removed():
         wf = client.post(
             "/api/v1/workflows/text",
             headers=headers,
-            json={"instruction": "ORD-1042 8/10 damaged"},
+            json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
         ).json()
         assert any(
             e["code"] == "POLICY_VIOLATION"
             for e in wf["validation_result"]["blocking_errors"]
         )
-        res = client.post(
+        res = _approve(client,
             f"/api/v1/workflows/{wf['workflow_id']}/approve",
             headers=headers,
             json={"idempotency_key": str(uuid.uuid4())},
@@ -569,9 +591,9 @@ def test_15_independent_demo_sessions_remain_isolated():
         wf1 = client.post(
             "/api/v1/workflows/text",
             headers={"X-Demo-Session-Id": sid1},
-            json={"instruction": "ORD-1042 8/10 damaged"},
+            json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
         ).json()
-        assert client.post(
+        assert _approve(client,
             f"/api/v1/workflows/{wf1['workflow_id']}/approve",
             headers={"X-Demo-Session-Id": sid1},
             json={"idempotency_key": str(uuid.uuid4())},
@@ -581,3 +603,628 @@ def test_15_independent_demo_sessions_remain_isolated():
         assert client.get("/api/v1/records/deliveries", headers={"X-Demo-Session-Id": sid2}).json() == []
     finally:
         app.dependency_overrides.clear()
+
+
+
+def test_model_rewriting_raw_instruction_cannot_substitute_order():
+    client, repo = _setup_client(lambda _sid, _text: _make_plan(transcript="ORD-1042 delivered"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        response = client.post(
+            "/api/v1/workflows/text", headers=headers, json={"instruction": "ORD_1044 delivered"}
+        )
+        workflow = response.json()
+        assert workflow["raw_instruction"] == "ORD_1044 delivered"
+        assert workflow["transcript"] == "ORD-1042 delivered"
+        assert workflow["proposed_plan"]["delivery_record"]["order_code"] == "ORD-1042"
+        assert workflow["validation_result"]["blocking_errors"][0]["code"] == "ORDER_ID_MISMATCH"
+        approval = _approve(client,
+            f"/api/v1/workflows/{workflow['workflow_id']}/approve",
+            headers=headers, json={"idempotency_key": "rewritten-order"},
+        )
+        assert approval.status_code == 422
+        assert approval.json()["error"]["code"] == "ORDER_ID_MISMATCH"
+        assert repo.list_deliveries(sid) == []
+        assert repo.list_audit_logs(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_clarification_supersedes_original_order_and_revalidates():
+    def propose(_sid, instruction):
+        if "Authoritative order reference for this revision: ORD-1044." in instruction:
+            return _make_plan(
+                transcript="Normalized correction", order_id="ord_1044", order_code="ORD-1044",
+                customer_id="cust_bluewave", expected_quantity=6, delivered_quantity=6,
+            )
+        return _make_plan(transcript="ORD-1042 arrived", delivered_quantity=None)
+
+    client, repo = _setup_client(propose)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        original = client.post(
+            "/api/v1/workflows/text", headers=headers, json={"instruction": "ORD-1042 arrived"}
+        ).json()
+        assert original["status"] == "NEEDS_CLARIFICATION"
+        url = f"/api/v1/workflows/{original['workflow_id']}"
+        unresolved = client.post(
+            f"{url}/clarify", headers=headers,
+            json={"clarification_text": "It was not ORD-1042, I will check."},
+        )
+        assert unresolved.status_code == 422
+        assert repo.get_workflow(sid, original["workflow_id"]).status == WorkflowStatus.NEEDS_CLARIFICATION
+        revised = client.post(
+            f"{url}/clarify", headers=headers,
+            json={"clarification_text": "Correction: ORD-1044, not ORD-1042. Six containers."},
+        ).json()
+        assert revised["raw_instruction"] == "ORD-1042 arrived"
+        assert revised["plan_version"] == original["plan_version"] + 1
+        assert revised["validation_result"]["valid"] is True
+        approved = _approve(client,
+            f"{url}/approve", headers=headers, json={
+                "idempotency_key": "corrected-order", "expected_plan_version": revised["plan_version"],
+                "expected_plan_hash": revised["plan_hash"],
+            },
+        )
+        assert approved.status_code == 200
+        assert [delivery.order_code for delivery in repo.list_deliveries(sid)] == ["ORD-1044"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_voice_approval_requires_review_of_current_revision():
+    client, repo = _setup_client(lambda _sid, _text: _make_plan(transcript="ORD-1042 delivered eight"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post(
+            "/api/v1/workflows/voice", headers=headers, files={"audio": ("clip.webm", b"audio", "audio/webm")}
+        ).json()
+        url = f"/api/v1/workflows/{workflow['workflow_id']}/approve"
+        payload = {
+            "idempotency_key": "voice-approval", "expected_plan_version": workflow["plan_version"],
+            "expected_plan_hash": workflow["plan_hash"],
+        }
+        refused = client.post(url, headers=headers, json=payload)
+        assert refused.status_code == 422
+        assert repo.list_deliveries(sid) == []
+        approved = client.post(url, headers=headers, json={**payload, "voice_review_confirmed": True})
+        assert approved.status_code == 200
+        assert len(repo.list_deliveries(sid)) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _seed_approval(
+    repo: InMemorySessionRepository, session_id: str, workflow_id: str, *, task_only: bool = False,
+) -> WorkflowRun:
+    plan = _make_plan(transcript="ORD-1042 received three pallets", delivered_quantity=3)
+    if task_only:
+        plan.transcript = "Create a follow-up for ORD-1042"
+        plan.delivery_record = None
+        plan.notifications = []
+    return repo.save_workflow(session_id, WorkflowRun(
+        workflow_id=workflow_id, status=WorkflowStatus.AWAITING_APPROVAL, input_type=InputType.TEXT,
+        transcript=plan.transcript, raw_instruction=plan.transcript, proposed_plan=plan,
+        plan_version=2, plan_hash=compute_plan_hash(plan), created_at=datetime.now(timezone.utc),
+    ))
+
+
+@pytest.mark.parametrize(("same_key", "task_only"), [(True, False), (False, False), (True, True), (False, True)])
+def test_overlapping_approvals_commit_once(same_key: bool, task_only: bool):
+    barrier = Barrier(2)
+
+    class ConcurrentRepository(InMemorySessionRepository):
+        def commit_execution(self, session_id, workflow_id, idempotency_key, request_hash, prepare):
+            barrier.wait(timeout=5)
+            return super().commit_execution(session_id, workflow_id, idempotency_key, request_hash, prepare)
+
+    repo = ConcurrentRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    workflow = _seed_approval(repo, sid, "wf_race", task_only=task_only)
+    execution = ExecutionService(repo)
+
+    def approve(key):
+        try:
+            return execution.execute_approved_plan(
+                sid, workflow.workflow_id, key, expected_plan_version=2, expected_plan_hash=workflow.plan_hash
+            )
+        except DomainError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(approve, ["approval-first", "approval-first" if same_key else "approval-second"]))
+    if same_key:
+        first, replay = sorted(results, key=lambda result: result.idempotent_replay)
+        assert not first.idempotent_replay and replay.idempotent_replay
+        assert first.created_records == replay.created_records
+        assert first.executed_at == replay.executed_at
+    else:
+        conflicts = [r for r in results if isinstance(r, DomainError)]
+        assert [r.code for r in conflicts] == ["INVALID_STATE_TRANSITION"]
+        assert sum(not isinstance(r, DomainError) for r in results) == 1
+    assert len(repo.list_deliveries(sid)) == (0 if task_only else 1)
+    assert len(repo.list_tasks(sid)) == 1
+    assert len(repo.list_notifications(sid)) == (0 if task_only else 1)
+    assert len(repo.list_audit_logs(sid)) == 1
+
+
+@pytest.mark.parametrize("approve_first", [True, False])
+def test_approval_and_rejection_cannot_both_win(approve_first: bool):
+    from threading import Event
+
+    barrier = Barrier(2)
+    winner_finished = Event()
+
+    class ConcurrentRepository(InMemorySessionRepository):
+        def commit_execution(self, session_id, workflow_id, idempotency_key, request_hash, prepare):
+            barrier.wait(timeout=5)
+            if not approve_first:
+                assert winner_finished.wait(timeout=5)
+            try:
+                return super().commit_execution(session_id, workflow_id, idempotency_key, request_hash, prepare)
+            finally:
+                if approve_first:
+                    winner_finished.set()
+
+        def update_workflow(self, session_id, workflow_id, change):
+            barrier.wait(timeout=5)
+            if approve_first:
+                assert winner_finished.wait(timeout=5)
+            try:
+                return super().update_workflow(session_id, workflow_id, change)
+            finally:
+                if not approve_first:
+                    winner_finished.set()
+
+    repo = ConcurrentRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    workflow = _seed_approval(repo, sid, "wf_rejection_race")
+    workflows = WorkflowService(repo, ScriptedAgent(lambda *_: workflow.proposed_plan))
+    execution = ExecutionService(repo)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        approval = pool.submit(execution.execute_approved_plan, sid, workflow.workflow_id, "approval-race", expected_plan_version=workflow.plan_version, expected_plan_hash=workflow.plan_hash)
+        rejection = pool.submit(workflows.reject_workflow, sid, workflow.workflow_id)
+        winner, loser = (approval, rejection) if approve_first else (rejection, approval)
+        status = WorkflowStatus.EXECUTED if approve_first else WorkflowStatus.REJECTED
+        assert winner.result().status == status
+        with pytest.raises(DomainError) as conflict:
+            loser.result()
+        assert conflict.value.code == "INVALID_STATE_TRANSITION"
+    assert repo.get_workflow(sid, workflow.workflow_id).status == status
+    for records in (repo.list_deliveries, repo.list_tasks, repo.list_notifications, repo.list_audit_logs):
+        assert len(records(sid)) == int(approve_first)
+
+
+def test_idempotency_key_binds_workflow_payload_and_session():
+    repo = InMemorySessionRepository()
+    sessions = DemoSessionService(repo)
+    sid = sessions.create_session().session_id
+    other_sid = sessions.create_session().session_id
+    first = _seed_approval(repo, sid, "wf_first")
+    second = _seed_approval(repo, sid, "wf_second")
+    independent = _seed_approval(repo, other_sid, "wf_independent")
+    execution = ExecutionService(repo)
+    key = "approval-bound"
+    execution.execute_approved_plan(sid, first.workflow_id, key, edited_plan=first.proposed_plan, expected_plan_version=first.plan_version, expected_plan_hash=first.plan_hash)
+    changed = first.proposed_plan.model_copy(update={"confidence_score": 0.5})
+    for workflow, plan in ((second, second.proposed_plan), (first, changed)):
+        with pytest.raises(DomainError) as conflict:
+            execution.execute_approved_plan(sid, workflow.workflow_id, key, edited_plan=plan, expected_plan_version=workflow.plan_version, expected_plan_hash=workflow.plan_hash)
+        assert conflict.value.code == "IDEMPOTENCY_CONFLICT"
+    with pytest.raises(DomainError) as missing:
+        execution.execute_approved_plan(other_sid, first.workflow_id, key, expected_plan_version=first.plan_version, expected_plan_hash=first.plan_hash)
+    assert missing.value.code == "WORKFLOW_NOT_FOUND"
+    execution.execute_approved_plan(other_sid, independent.workflow_id, key, expected_plan_version=independent.plan_version, expected_plan_hash=independent.plan_hash)
+    assert len(repo.list_audit_logs(sid)) == len(repo.list_audit_logs(other_sid)) == 1
+    assert repo.get_workflow(sid, second.workflow_id).status == WorkflowStatus.AWAITING_APPROVAL
+
+
+@pytest.mark.parametrize(("version", "plan_hash"), [(1, "stale"), (2, "stale")])
+def test_stale_version_or_hash_leaves_no_records(version, plan_hash):
+    repo = InMemorySessionRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    workflow = _seed_approval(repo, sid, "wf_stale")
+    with pytest.raises(DomainError) as error:
+        ExecutionService(repo).execute_approved_plan(
+            sid, workflow.workflow_id, "approval-stale",
+            expected_plan_version=version, expected_plan_hash=workflow.plan_hash if version == 1 else plan_hash,
+        )
+    assert error.value.code == "STALE_PLAN"
+    assert repo.list_audit_logs(sid) == []
+    assert repo.get_workflow(sid, workflow.workflow_id).status == WorkflowStatus.AWAITING_APPROVAL
+
+
+def test_static_file_resolution_stays_within_root(tmp_path):
+    from fastapi import HTTPException
+    from app.main import resolve_static_path
+
+    root = tmp_path / "static"
+    root.mkdir()
+    index = root / "index.html"
+    index.write_text("public")
+    sibling = tmp_path / "static-private"
+    sibling.mkdir()
+    outside = sibling / "fixture.txt"
+    outside.write_text("outside the static root")
+    assert resolve_static_path(root, "index.html") == index.resolve()
+    for requested in (str(outside), str(Path("..") / sibling.name / outside.name)):
+        with pytest.raises(HTTPException) as error:
+            resolve_static_path(root, requested)
+        assert error.value.status_code == 404
+
+
+def test_task_patch_cannot_mutate_business_records():
+    client, repo = _setup_client(lambda _sid, instruction: _make_plan(transcript=instruction))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = _seed_approval(repo, sid, "wf_task_patch", task_only=True)
+        result = ExecutionService(repo).execute_approved_plan(sid, workflow.workflow_id, "approval-patch", expected_plan_version=workflow.plan_version, expected_plan_hash=workflow.plan_hash)
+        task_id = result.created_records.task_ids[0]
+        response = client.patch(f"/api/v1/records/tasks/{task_id}", headers=headers, json={"status": "DONE"})
+        assert response.status_code == 404
+        assert repo.list_tasks(sid)[0].status.value == "OPEN"
+        assert len(repo.list_audit_logs(sid)) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_equal_partial_shipments_can_both_be_legitimate():
+    repo = InMemorySessionRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    first = _seed_approval(repo, sid, "wf_truck_one")
+    second = _seed_approval(repo, sid, "wf_truck_two")
+    service = ExecutionService(repo)
+    service.execute_approved_plan(sid, first.workflow_id, "truck-one", expected_plan_version=first.plan_version, expected_plan_hash=first.plan_hash)
+    service.execute_approved_plan(sid, second.workflow_id, "truck-two", expected_plan_version=second.plan_version, expected_plan_hash=second.plan_hash)
+    assert sorted(record.delivered_quantity for record in repo.list_deliveries(sid)) == [3, 3]
+    assert next(o for o in repo.list_orders(sid) if o.order_id == "ord_1042").delivered_total == 6
+
+
+@pytest.mark.asyncio
+async def test_finalization_error_marks_workflow_failed():
+    class FailingReferenceRepository(InMemorySessionRepository):
+        def list_orders(self, session_id):
+            raise RuntimeError("reference data temporarily unavailable")
+
+    repo = FailingReferenceRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    service = WorkflowService(repo, ScriptedAgent(lambda _sid, text: _make_plan(transcript=text)))
+    with pytest.raises(RuntimeError, match="reference data"):
+        await service.submit_text_workflow(sid, "ORD-1042 delivered")
+    (workflow,) = repo.list_workflows(sid)
+    assert workflow.status == WorkflowStatus.FAILED
+    assert workflow.error_message
+    assert repo.list_audit_logs(sid) == []
+
+
+
+@pytest.mark.parametrize("reference", [
+    "ORD-1044", "ORD1044", "ORD_1044", "ORD 1044", "Order 1044", "Order: 1044",
+    "Order #1044", "Order number 1044", "Order ID: 1044",
+])
+def test_order_reference_formats_block_rewritten_order(reference):
+    from app.domain.order_codes import order_references
+
+    assert normalize_order_code(reference) == "ORD-1044"
+    assert order_references(f"{reference} delivered 8 pallets") == (["ORD-1044"], False)
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 received 8 pallets"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": f"{reference} delivered 8 pallets"}).json()
+        assert workflow["raw_instruction"].startswith(reference)
+        assert workflow["validation_result"]["blocking_errors"][0]["code"] == "ORDER_ID_MISMATCH"
+        response = _approve(client, f"/api/v1/workflows/{workflow['workflow_id']}/approve",
+                            headers=headers, json={"idempotency_key": "order-reference"})
+        assert response.status_code == 422
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(("report", "code"), [
+    ("Order: 999999 delivered 8 pallets", "ORDER_NOT_FOUND"),
+    ("Order ID: ABC123 delivered 8 pallets", "AMBIGUOUS_ORDER"),
+    ("Order number: ORD-XYZ delivered 8 pallets", "AMBIGUOUS_ORDER"),
+    ("ORD-1042 or Order #1044 delivered 8 pallets", "AMBIGUOUS_ORDER"),
+])
+def test_unknown_and_ambiguous_references_require_clarification(report, code):
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 received 8 pallets"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers, json={"instruction": report}).json()
+        assert workflow["status"] == "NEEDS_CLARIFICATION"
+        assert code in {issue["code"] for issue in workflow["validation_result"]["blocking_errors"]}
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("report", ["1044", "Delivered 1044 pallets, expected 1200", "8 pallets at dock 1044"])
+def test_arbitrary_numbers_are_not_order_references(report):
+    from app.domain.order_codes import order_references
+
+    assert order_references(report) == ([], False)
+
+
+@pytest.mark.parametrize(("report", "quantity", "ambiguous"), [
+    ("ORD-1042 delivered 50 pallets", 50, False),
+    ("ORD-1042 delivered fifty pallets", 50, False),
+    ("ORD-1042 delivered twenty-five pallets", 25, False),
+    ("ORD-1042 delivered 1,000 pallets", 1000, False),
+    ("ORD-1042 delivered one hundred pallets", None, True),
+    ("Expected 50 pallets delivered today", None, True),
+    ("Expected 10 pallets, 8 accepted, 2 damaged, 2 missing and 2 remaining", 8, False),
+    ("8 out of 10 pallets were accepted", 8, False),
+    ("8/10 pallets delivered; 2 arrived damaged", 8, False),
+    ("No delivered count. 10 expected and 2 damaged pallets", None, True),
+    ("8/10 damaged", None, True),
+    ("ORD-1042: 8 and 2", None, True),
+    ("ORD-1042: delivered 8 or 9 pallets", None, True),
+    ("ORD-1042: received around 8 pallets", None, True),
+    ("ORD-1042 delivered 8.5 pallets", None, True),
+    ("ORD-1042 delivered -3 pallets", -3, False),
+])
+def test_delivery_quantity_roles(report, quantity, ambiguous):
+    from app.domain.delivery_quantities import reported_delivery_quantity
+
+    assert reported_delivery_quantity(report) == (quantity, ambiguous)
+
+
+def test_rewritten_quantity_requires_explicit_correction():
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 delivered 8 pallets"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": "ORD-1042 delivered 50 pallets."}).json()
+        url = f"/api/v1/workflows/{workflow['workflow_id']}"
+        errors = workflow["validation_result"]["blocking_errors"]
+        assert [issue["code"] for issue in errors] == ["REPORTED_QUANTITY_MISMATCH"]
+        failed = _approve(client, f"{url}/approve", headers=headers, json={"idempotency_key": "quantity-review"})
+        assert failed.status_code == 422
+        assert failed.json()["error"]["code"] == "REPORTED_QUANTITY_MISMATCH"
+        assert repo.list_deliveries(sid) == []
+        corrected = client.post(f"{url}/clarify", headers=headers,
+                                json={"clarification_text": "Correction: 8 pallets delivered. 2 damaged."}).json()
+        assert corrected["raw_instruction"] == workflow["raw_instruction"]
+        assert corrected["validation_result"]["valid"]
+        result = _approve(client, f"{url}/approve", headers=headers, json={"idempotency_key": "corrected-qty"})
+        assert result.status_code == 200
+        assert [record.delivered_quantity for record in repo.list_deliveries(sid)] == [8]
+    finally:
+        app.dependency_overrides.clear()
+
+
+
+def test_clarifying_damage_keeps_prior_delivered_quantity():
+    workflow = WorkflowRun(
+        workflow_id="wf_quantities", status=WorkflowStatus.PLANNING, input_type=InputType.TEXT,
+        raw_instruction="ORD-1042 delivered 8 pallets", clarifications=["2 pallets broken"],
+        created_at=datetime.now(timezone.utc),
+    )
+    assert workflow.quantity_authority == (8, False)
+
+
+def test_conflicting_quantity_requires_clarification_even_when_proposal_is_in_bounds():
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 delivered 8"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": "ORD-1042 delivered 7 or 8 pallets"}).json()
+        assert workflow["status"] == "NEEDS_CLARIFICATION"
+        assert workflow["validation_result"]["blocking_errors"][0]["code"] == "AMBIGUOUS_QUANTITY"
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_stale_edited_typed_plan_requires_reviewed_revision():
+    client, repo = _setup_client(lambda _sid, text: _make_plan(
+        transcript=text, delivered_quantity=4 if "4 pallets delivered" in text else 8,
+    ))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": "ORD-1042 delivered 8 pallets"}).json()
+        url = f"/api/v1/workflows/{workflow['workflow_id']}"
+        revised = client.post(f"{url}/clarify", headers=headers,
+                              json={"clarification_text": "Correction: 4 pallets delivered"}).json()
+        assert revised["plan_version"] > workflow["plan_version"]
+        request = {"idempotency_key": "old-edited-plan", "approved_plan": workflow["proposed_plan"]}
+        missing = client.post(f"{url}/approve", headers=headers, json=request)
+        assert missing.status_code == 422
+        assert {tuple(error["loc"]) for error in missing.json()["detail"]} == {
+            ("body", "expected_plan_version"), ("body", "expected_plan_hash"),
+        }
+        with pytest.raises(DomainError) as missing_in_transaction:
+            ExecutionService(repo).execute_approved_plan(sid, workflow["workflow_id"], "internal-missing")
+        assert missing_in_transaction.value.code == "STALE_PLAN"
+        stale = client.post(f"{url}/approve", headers=headers, json={
+            **request,
+            "expected_plan_version": workflow["plan_version"],
+            "expected_plan_hash": workflow["plan_hash"],
+        })
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "STALE_PLAN"
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_session_replacement_while_planning():
+    import asyncio
+
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    class PausedAgent(ScriptedAgent):
+        async def plan_from_text(self, session_id, instruction):
+            started.set()
+            await asyncio.wait_for(resume.wait(), timeout=5)
+            return await super().plan_from_text(session_id, instruction)
+
+    repo = InMemorySessionRepository()
+    sessions = DemoSessionService(repo)
+    original = sessions.create_session()
+    service = WorkflowService(repo, PausedAgent(lambda *_: _make_plan(transcript="ORD-1042 delivered 8")))
+    pending = asyncio.create_task(service.submit_text_workflow(original.session_id, "ORD-1042 delivered 8 pallets"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    replacement = sessions.reset_session(original.session_id)
+    assert replacement.session_id != original.session_id
+    assert replacement.workflows_used == 0
+    assert repo.get_session(original.session_id).expires_at == original.expires_at
+    assert repo.list_workflows(replacement.session_id) == []
+    resume.set()
+    completed = await pending
+    assert completed.status == WorkflowStatus.AWAITING_APPROVAL
+    assert repo.get_workflow(original.session_id, completed.workflow_id) == completed
+    assert repo.list_workflows(replacement.session_id) == []
+
+
+def test_session_replacement_while_approving():
+    from threading import Event
+
+    started = Event()
+    resume = Event()
+
+    class PausedRepository(InMemorySessionRepository):
+        def commit_execution(self, session_id, workflow_id, idempotency_key, request_hash, prepare):
+            started.set()
+            assert resume.wait(timeout=5)
+            return super().commit_execution(session_id, workflow_id, idempotency_key, request_hash, prepare)
+
+    repo = PausedRepository()
+    sessions = DemoSessionService(repo)
+    original = sessions.create_session()
+    workflow = _seed_approval(repo, original.session_id, "wf_reset_approval")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(
+            ExecutionService(repo).execute_approved_plan,
+            original.session_id, workflow.workflow_id, "before-reset",
+            expected_plan_version=workflow.plan_version, expected_plan_hash=workflow.plan_hash,
+        )
+        assert started.wait(timeout=5)
+        replacement = sessions.reset_session(original.session_id)
+        resume.set()
+        assert pending.result(timeout=5).status == WorkflowStatus.EXECUTED
+    assert replacement.session_id != original.session_id
+    assert len(repo.list_deliveries(original.session_id)) == 1
+    for records in (repo.list_workflows, repo.list_deliveries, repo.list_tasks,
+                    repo.list_notifications, repo.list_audit_logs):
+        assert records(replacement.session_id) == []
+
+
+def test_reset_endpoint_issues_fresh_bearer_and_leaves_old_records_in_original_session():
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 delivered"))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = _seed_approval(repo, sid, "wf_before_reset")
+        response = client.post("/api/v1/demo-sessions/reset", headers=headers)
+        assert response.status_code == 200
+        replacement = response.json()
+        assert replacement["session_id"] != sid
+        assert replacement["workflows_used"] == 0
+        url = f"/api/v1/workflows/{workflow.workflow_id}"
+        assert client.get(url, headers=headers).status_code == 200
+        assert client.get(url, headers={"X-Demo-Session-Id": replacement["session_id"]}).status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_concurrent_planning_claims_only_available_quota(monkeypatch):
+    import asyncio
+    from threading import Lock
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_workflows_per_session", 2)
+    repo = InMemorySessionRepository()
+    sid = DemoSessionService(repo).create_session().session_id
+    barrier = Barrier(6)
+    lock = Lock()
+    calls = []
+
+    def model(_sid, report):
+        with lock:
+            calls.append(report)
+        return _make_plan(transcript=report)
+
+    service = WorkflowService(repo, ScriptedAgent(model))
+
+    def submit(_index):
+        barrier.wait(timeout=5)
+        try:
+            asyncio.run(service.submit_text_workflow(sid, "ORD-1042 delivered 8 pallets"))
+        except DomainError as error:
+            return error.code
+        return "PLANNED"
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(submit, range(6)))
+    assert outcomes.count("PLANNED") == 2
+    assert outcomes.count("SESSION_QUOTA_EXCEEDED") == 4
+    assert len(calls) == repo.get_session(sid).workflows_used == len(repo.list_workflows(sid)) == 2
+
+
+def test_clarification_charges_quota_before_calling_model(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_workflows_per_session", 2)
+    calls = []
+
+    def model(_sid, report):
+        calls.append(report)
+        return _make_plan(transcript=report)
+
+    client, repo = _setup_client(model)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": "ORD-1042 delivered 8 pallets"}).json()
+        url = f"/api/v1/workflows/{workflow['workflow_id']}/clarify"
+        body = {"clarification_text": "Confirmed 8 pallets delivered"}
+        assert client.post(url, headers=headers, json=body).status_code == 200
+        denied = client.post(url, headers=headers, json=body)
+        assert denied.status_code == 429
+        assert denied.json()["error"]["code"] == "SESSION_QUOTA_EXCEEDED"
+        assert len(calls) == repo.get_session(sid).workflows_used == 2
+        assert repo.get_workflow(sid, workflow["workflow_id"]).plan_version == 2
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_oversize_audio_does_not_charge_or_call_model(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_audio_bytes", 4)
+    calls = []
+    client, repo = _setup_client(lambda *_: calls.append(True))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        response = client.post("/api/v1/workflows/voice", headers={"X-Demo-Session-Id": sid},
+                               files={"audio": ("recording.webm", b"12345", "audio/webm")})
+        assert response.status_code == 413
+        assert repo.get_session(sid).workflows_used == 0
+        assert calls == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_rate_limit_identity_uses_transport_peer():
+    from fastapi import Request
+    from app.dependencies import _client_ip
+
+    request = Request({"type": "http", "client": ("192.0.2.10", 1234),
+                       "headers": [(b"x-forwarded-for", b"192.0.2.20")]})
+    assert _client_ip(request) == "192.0.2.10"

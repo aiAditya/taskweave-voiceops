@@ -6,7 +6,6 @@ import {
   FollowUpTask,
   NotificationRecord,
   ReferenceData,
-  TaskStatus,
 } from "../types/workflow";
 
 interface Props {
@@ -15,7 +14,6 @@ interface Props {
   notifications: NotificationRecord[];
   auditLogs: AuditLog[];
   reference: ReferenceData | null;
-  onToggleTask: (taskId: string, nextStatus: TaskStatus) => void;
 }
 
 type TabKey = "deliveries" | "tasks" | "notifications" | "audit";
@@ -26,7 +24,6 @@ export function RecordsDashboard({
   notifications,
   auditLogs,
   reference,
-  onToggleTask,
 }: Props) {
   const [tab, setTab] = useState<TabKey>("deliveries");
   const memberName = (id: string) =>
@@ -123,15 +120,7 @@ export function RecordsDashboard({
                     {new Date(t.due_at).toLocaleString()}
                   </p>
                 </div>
-                <select
-                  value={t.status}
-                  onChange={(e) => onToggleTask(t.task_id, e.target.value as TaskStatus)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value="OPEN">OPEN</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
-                  <option value="DONE">DONE</option>
-                </select>
+                <span className="text-xs text-slate-300">{t.status}</span>
               </div>
             ))}
           </div>

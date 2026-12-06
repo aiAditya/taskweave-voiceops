@@ -197,7 +197,7 @@ taskweave-voiceops/
 - **Cloud Firestore (Native Mode)**:
   - Located in `nam5` or `us-central1`.
   - Service account granted `roles/datastore.user`.
-  - TTL policy enabled on `demo_sessions` (`expires_at` = 24 hours) or scheduled/lazy cleanup.
+  - API access expires after 24 hours by default. Reset starts a new session. Physical cleanup of expired data is not configured.
 
 ### 6.2 Estimated Hackathon Cost Breakdown ($100 Credit Budget)
 | Resource | Expected Usage (Hackathon + Judging) | Estimated Cost |
@@ -210,7 +210,7 @@ taskweave-voiceops/
 
 ### 6.3 Budget & Abuse Guardrails
 - Max audio upload size: **5 MB** (~60–90 seconds of WebM/Opus audio).
-- Max workflows per demo session: **25** (returns `429` with prompt to reset demo session).
+- Maximum model invocations per demo session: **25**, including clarifications. The repository reserves each invocation atomically before calling the planner.
 - Vertex AI `max_output_tokens=2048` and strict timeout (`25s`).
 - Billing alert configured at **\$25**, **\$50**, and **\$80** in GCP Billing Console.
 

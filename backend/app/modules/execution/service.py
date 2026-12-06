@@ -1,3 +1,5 @@
+import hashlib
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -13,6 +15,7 @@ from app.domain.models import (
     DeliveryRecord,
     ExecutionResult,
     FollowUpTask,
+    InputType,
     NotificationRecord,
     ProposedActionPlan,
     TaskStatus,
@@ -20,7 +23,7 @@ from app.domain.models import (
 )
 from app.domain.state_machine import validate_transition
 from app.modules.validation.service import validate_plan
-from app.repositories.firestore_repo import SessionRepository
+from app.repositories.firestore_repo import ExecutionSnapshot, ExecutionWrite, SessionRepository
 
 
 class ExecutionService:
@@ -40,20 +43,47 @@ class ExecutionService:
         edited_plan: ProposedActionPlan | None = None,
         expected_plan_version: int | None = None,
         expected_plan_hash: str | None = None,
+        voice_review_confirmed: bool = False,
     ) -> ExecutionResult:
         if not idempotency_key or len(idempotency_key.strip()) < 8:
             raise PlanValidationError("A valid idempotency_key (min 8 chars) is required.")
 
-        # 1. Idempotency replay check
-        existing = self._repo.get_idempotency_result(session_id, idempotency_key)
-        if existing is not None:
-            return existing.model_copy(update={"idempotent_replay": True})
+        request = {
+            "plan": edited_plan.model_dump(mode="json") if edited_plan is not None else None,
+            "version": expected_plan_version,
+            "hash": expected_plan_hash,
+            "voice_review_confirmed": voice_review_confirmed,
+        }
+        request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        now = datetime.now(timezone.utc)
 
-        # 2. Load workflow & enforce state machine
-        workflow = self._repo.get_workflow(session_id, workflow_id)
+        def prepare(snapshot: ExecutionSnapshot) -> ExecutionWrite:
+            return self._prepare_execution(
+                snapshot, edited_plan, expected_plan_version, expected_plan_hash,
+                voice_review_confirmed, now,
+            )
+
+        return self._repo.commit_execution(
+            session_id, workflow_id, idempotency_key, request_hash, prepare
+        )
+
+    def _prepare_execution(
+        self,
+        snapshot: ExecutionSnapshot,
+        edited_plan: ProposedActionPlan | None,
+        expected_plan_version: int | None,
+        expected_plan_hash: str | None,
+        voice_review_confirmed: bool,
+        now: datetime,
+    ) -> ExecutionWrite:
+        workflow = snapshot.workflow
+        workflow_id = workflow.workflow_id
         validate_transition(workflow_id, workflow.status, WorkflowStatus.APPROVED)
 
-        if expected_plan_version is not None and expected_plan_version != workflow.plan_version:
+        if expected_plan_version is None or not expected_plan_hash or not workflow.plan_hash:
+            raise StalePlanError("Approval requires the reviewed plan version and hash.")
+
+        if expected_plan_version != workflow.plan_version:
             raise StalePlanError(
                 f"Plan version mismatch: expected {expected_plan_version}, current is {workflow.plan_version}.",
                 details={
@@ -61,7 +91,7 @@ class ExecutionService:
                     "current_plan_version": workflow.plan_version,
                 },
             )
-        if expected_plan_hash is not None and workflow.plan_hash and expected_plan_hash != workflow.plan_hash:
+        if expected_plan_hash != workflow.plan_hash:
             raise StalePlanError(
                 "Plan hash mismatch: workflow plan has changed since it was loaded.",
                 details={"expected_plan_hash": expected_plan_hash},
@@ -78,19 +108,19 @@ class ExecutionService:
         ):
             raise PlanValidationError("Approved plan contains no actionable records to execute.")
 
-        # 3. Stage 2: Centralized deterministic validation before transaction
-        orders = self._repo.list_orders(session_id)
-        customers = self._repo.list_customers(session_id)
-        team_members = self._repo.list_team_members(session_id)
-        existing_deliveries = self._repo.list_deliveries(session_id)
+        if workflow.input_type == InputType.VOICE and not voice_review_confirmed:
+            raise PlanValidationError("Confirm the recognized voice order and quantities for this plan revision.")
+        if workflow.input_type == InputType.TEXT and workflow.raw_instruction is None:
+            raise PlanValidationError("Submit the original instruction as a clarification before approving this legacy plan.")
 
         normalized_plan, validation_result = validate_plan(
             plan=plan,
-            transcript=workflow.transcript,
-            orders=orders,
-            customers=customers,
-            team_members=team_members,
-            existing_deliveries=existing_deliveries,
+            order_authority=workflow.order_authority,
+            quantity_authority=workflow.quantity_authority,
+            orders=snapshot.orders,
+            customers=snapshot.customers,
+            team_members=snapshot.team_members,
+            existing_deliveries=snapshot.deliveries,
         )
 
         if not validation_result.valid:
@@ -100,6 +130,8 @@ class ExecutionService:
             }
             if first_err.code == "DUPLICATE_DELIVERY":
                 raise DuplicateDeliveryError(first_err.message, details=details)
+            if first_err.code == "INVALID_REFERENCE":
+                raise PlanValidationError(first_err.message, details=details)
             raise DomainError(
                 code=first_err.code,
                 message=first_err.message,
@@ -107,8 +139,7 @@ class ExecutionService:
                 details=details,
             )
 
-        # 4. Construct deterministic persisted entities using authoritative derived values
-        now = datetime.now(timezone.utc)
+        validate_transition(workflow_id, WorkflowStatus.APPROVED, WorkflowStatus.EXECUTED)
         delivery_entity: DeliveryRecord | None = None
         delivery_id: str | None = None
 
@@ -196,15 +227,25 @@ class ExecutionService:
             executed_at=now,
         )
 
-        # 5. Stage 3: Atomic commit with transactional duplicate/quantity re-verification
-        self._repo.commit_execution(
-            session_id=session_id,
+        order = None
+        if delivery_entity is not None:
+            current_order = next(o for o in snapshot.orders if o.order_id == delivery_entity.order_id)
+            recorded_total = sum(
+                record.delivered_quantity for record in snapshot.deliveries
+                if record.order_id == current_order.order_id
+            )
+            order = current_order.model_copy(update={
+                "status": delivery_entity.status.value,
+                "delivered_total": max(current_order.delivered_total, recorded_total)
+                + delivery_entity.delivered_quantity,
+            })
+
+        return ExecutionWrite(
             workflow=updated_workflow,
+            order=order,
             delivery=delivery_entity,
             tasks=task_entities,
             notifications=notif_entities,
             audit_log=audit_log,
-            idempotency_key=idempotency_key,
             result=result,
         )
-        return result

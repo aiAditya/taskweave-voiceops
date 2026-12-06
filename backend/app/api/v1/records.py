@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
 
 from app.dependencies import get_repository, require_session_id
 from app.domain.models import (
@@ -7,15 +6,10 @@ from app.domain.models import (
     DeliveryRecord,
     FollowUpTask,
     NotificationRecord,
-    TaskStatus,
 )
 from app.repositories.firestore_repo import SessionRepository
 
 router = APIRouter(prefix="/records", tags=["records"])
-
-
-class UpdateTaskStatusRequest(BaseModel):
-    status: TaskStatus
 
 
 @router.get("/reference")
@@ -44,16 +38,6 @@ def list_tasks(
     repo: SessionRepository = Depends(get_repository),
 ) -> list[FollowUpTask]:
     return repo.list_tasks(session_id)
-
-
-@router.patch("/tasks/{task_id}", response_model=FollowUpTask)
-def update_task_status(
-    task_id: str,
-    payload: UpdateTaskStatusRequest,
-    session_id: str = Depends(require_session_id),
-    repo: SessionRepository = Depends(get_repository),
-) -> FollowUpTask:
-    return repo.update_task_status(session_id, task_id, payload.status)
 
 
 @router.get("/notifications", response_model=list[NotificationRecord])

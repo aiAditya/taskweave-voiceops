@@ -1,6 +1,6 @@
 # Database Schema — TaskWeave VoiceOps (Cloud Firestore Native)
 
-TaskWeave VoiceOps uses **Cloud Firestore (Native Mode)** with **physical subcollection partitioning** per public demo session. Every tenant/session document lives under `demo_sessions/{session_id}`, ensuring zero cross-session data leakage and simple reset/TTL cleanup.
+TaskWeave VoiceOps uses **Cloud Firestore (Native Mode)** with **physical subcollection partitioning** per public demo session. Every tenant/session document lives under `demo_sessions/{session_id}`, keeping workflow and business records in their original session when the browser resets.
 
 ---
 
@@ -28,7 +28,7 @@ demo_sessions/{session_id}
 |---|---|---|
 | `session_id` | `string` (UUIDv4) | Primary session identifier |
 | `created_at` | `timestamp` | UTC creation time |
-| `expires_at` | `timestamp` | `created_at + 24h` (Firestore TTL field) |
+| `expires_at` | `string` (ISO 8601) | API access expires after the configured interval, 24 hours by default |
 | `workflows_used` | `number` | Counter incremented per workflow (cap: 25) |
 | `max_workflows` | `number` | Default `25` |
 
@@ -126,14 +126,14 @@ demo_sessions/{session_id}
 
 ### 2.9 `audit_logs/{audit_id}` & `idempotency_keys/{key}`
 - `audit_logs`: `{ audit_id, workflow_id, actor, action, created_entity_ids, created_at }`
-- `idempotency_keys`: `{ key, workflow_id, result, created_at }`
+- `idempotency_keys`: a session-scoped receipt addressed by a hash of the request key. It stores the execution result and a hash of the approved request. Legacy receipts without a request hash return a conflict on reuse.
 
 ---
 
 ## 3. Indexes & Cleanup Strategy
 
 - **Zero Custom Composite Indexes Required for Prototype:** All queries filter/sort on single fields (`order_by("created_at", direction=DESCENDING)`) within a single subcollection.
-- **Firestore TTL Policy:** Configure TTL on `demo_sessions.expires_at` (24 hours). Note: Firestore TTL deletes the parent document; for demo hygiene, a lightweight lazy cleanup or `POST /demo-sessions/reset` deletes subcollection docs in batches.
+- **Expiry and retention:** The API denies access after `expires_at`. Reset creates a new session; the old session and all its subcollections remain in Firestore. No physical cleanup job or Firestore TTL policy is configured by this repository. Firestore TTL requires timestamp fields and does not recursively delete subcollections.
 
 ---
 
