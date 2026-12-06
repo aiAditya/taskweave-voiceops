@@ -5,6 +5,7 @@ import {
   ExecutionResult,
   FollowUpTask,
   NotificationRecord,
+  PlanValidationPreview,
   ProposedActionPlan,
   ReferenceData,
   WorkflowRun,
@@ -35,7 +36,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, sid = getStored
     let msg = `Request failed (${res.status})`;
     try {
       const errBody = await res.json();
-      msg = errBody?.error?.message || msg;
+      msg = errBody?.error?.message || errBody?.detail?.[0]?.msg || msg;
     } catch {
       // ignore parse failure
     }
@@ -102,6 +103,25 @@ export async function clarifyWorkflow(
     method: "POST",
     body: JSON.stringify({ clarification_text: clarificationText }),
   });
+}
+
+export function validateWorkflowPlan(
+  sessionId: string,
+  workflowId: string,
+  draft: ProposedActionPlan,
+  version: number,
+  hash: string,
+  signal: AbortSignal,
+): Promise<PlanValidationPreview> {
+  return apiFetch<PlanValidationPreview>(`/workflows/${workflowId}/validate`, {
+    method: "POST",
+    signal,
+    body: JSON.stringify({
+      draft_plan: draft,
+      expected_plan_version: version,
+      expected_plan_hash: hash,
+    }),
+  }, sessionId);
 }
 
 export async function approveWorkflow(

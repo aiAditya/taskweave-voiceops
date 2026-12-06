@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     session_ttl_hours: int = 24
     rate_limit_sessions_per_minute: int = 10
     rate_limit_plans_per_minute: int = 30
+    rate_limit_validations_per_minute: int = 120
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 

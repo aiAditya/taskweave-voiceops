@@ -1,20 +1,30 @@
 import hashlib
 
-from app.domain.order_codes import extract_order_codes_from_text, normalize_order_code
+from app.domain.exceptions import StalePlanError
 from app.domain.models import (
     Customer,
-    CustomerTier,
     DeliveryCondition,
     DeliveryRecord,
     DeliveryStatus,
+    NotificationDraft,
+    NotificationSeverity,
     Order,
     ProposedActionPlan,
     TeamMember,
-    TeamRole,
     ValidationIssue,
     ValidationResult,
+    WorkflowRun,
+    WorkflowStatus,
 )
+from app.domain.order_codes import extract_order_codes_from_text, normalize_order_code
+from app.domain.state_machine import validate_transition
 from app.modules.execution.duplicate_guard import check_delivery_duplicate
+from app.modules.validation.policy import (
+    default_escalation_recipient,
+    delivery_policy,
+    escalation_recipients,
+)
+
 
 def compute_plan_hash(plan: ProposedActionPlan) -> str:
     return hashlib.sha256(plan.model_dump_json().encode("utf-8")).hexdigest()[:16]
@@ -35,12 +45,31 @@ def derive_delivery_status(
     return DeliveryStatus.DELIVERED
 
 
-def requires_manager_escalation(
-    discrepancy_quantity: int, condition: str, customer_tier: str
-) -> bool:
-    return condition in {DeliveryCondition.DAMAGED.value, DeliveryCondition.REFUSED.value} or (
-        customer_tier == CustomerTier.ENTERPRISE.value
-        and (discrepancy_quantity > 0 or condition != DeliveryCondition.GOOD.value)
+def check_review_revision(
+    workflow: WorkflowRun, expected_plan_version: int | None, expected_plan_hash: str | None
+) -> None:
+    validate_transition(workflow.workflow_id, workflow.status, WorkflowStatus.APPROVED)
+    if expected_plan_version is None or not expected_plan_hash or not workflow.plan_hash:
+        raise StalePlanError("Approval requires the reviewed plan version and hash.")
+    if expected_plan_version != workflow.plan_version:
+        raise StalePlanError(
+            f"Plan version mismatch: expected {expected_plan_version}, current is {workflow.plan_version}.",
+            details={
+                "expected_plan_version": expected_plan_version,
+                "current_plan_version": workflow.plan_version,
+            },
+        )
+    if expected_plan_hash != workflow.plan_hash:
+        raise StalePlanError(
+            "Plan hash mismatch: workflow plan has changed since it was loaded.",
+            details={"expected_plan_hash": expected_plan_hash},
+        )
+
+
+def delivered_total(order: Order, deliveries: list[DeliveryRecord]) -> int:
+    return max(
+        order.delivered_total,
+        sum(record.delivered_quantity for record in deliveries if record.order_id == order.order_id),
     )
 
 
@@ -53,12 +82,12 @@ def validate_plan(
     customers: list[Customer],
     team_members: list[TeamMember],
     existing_deliveries: list[DeliveryRecord],
+    allow_policy_additions: bool = False,
 ) -> tuple[ProposedActionPlan, ValidationResult]:
-    """
-    Centralized deterministic business validation used across all 3 stages:
-    1. Post-planning (after Gemini proposes a plan)
-    2. Inside the approval transaction (against authoritative records)
-    """
+    """Validate a draft against the session's authoritative data."""
+    policy_additions: list[str] = []
+    pending_escalation: tuple[NotificationDraft, str] | None = None
+    escalation_error: ValidationIssue | None = None
     blocking: list[ValidationIssue] = []
     warnings: list[str] = [w for w in plan.validation_warnings if not w.startswith("POSSIBLE DUPLICATE:")]
 
@@ -146,14 +175,7 @@ def validate_plan(
                     )
                 )
 
-            existing_total = max(
-                auth_order.delivered_total,
-                sum(
-                    d.delivered_quantity
-                    for d in existing_deliveries
-                    if d.order_id == auth_order.order_id
-                ),
-            )
+            existing_total = delivered_total(auth_order, existing_deliveries)
             remaining = max(0, auth_order.expected_quantity - existing_total)
 
             if dr.delivered_quantity is None or dr.delivered_quantity < 0:
@@ -207,34 +229,56 @@ def validate_plan(
                     condition=dr.condition,
                 )
 
-                # Mandatory policy escalation check
-                if requires_manager_escalation(
+                policy = delivery_policy(
                     dr.discrepancy_quantity,
                     dr.condition.value,
                     auth_customer.tier.value if auth_customer is not None else "",
-                ):
-                    has_manager_alert = any(
-                        n.recipient_id in members_by_id
-                        and (
-                            members_by_id[n.recipient_id].role == TeamRole.MANAGER
-                            or (
-                                auth_customer is not None
-                                and n.recipient_id == auth_customer.account_manager_id
-                            )
-                        )
-                        for n in normalized_plan.notifications
+                )
+                if policy.requires_escalation:
+                    eligible = escalation_recipients(auth_customer, team_members)
+                    eligible_ids = {member.member_id for member in eligible}
+                    eligible_names = ", ".join(sorted(member.name for member in eligible))
+                    recipient_guidance = (
+                        f" Eligible recipients: {eligible_names}."
+                        if eligible_names else " This session has no eligible recipient."
                     )
-                    if not has_manager_alert:
-                        blocking.append(
-                            ValidationIssue(
-                                code="POLICY_VIOLATION",
-                                message=(
-                                    f"Policy requires an escalation notification to a Manager or "
-                                    f"Account Manager for {auth_order.order_code} ({dr.condition.value})."
-                                ),
-                                field="notifications",
-                            )
+                    if not any(n.recipient_id in eligible_ids for n in normalized_plan.notifications):
+                        escalation_error = ValidationIssue(
+                            code="POLICY_VIOLATION",
+                            message=(
+                                f"Policy requires an escalation notification to a Manager or "
+                                f"Account Manager for {auth_order.order_code} ({dr.condition.value})."
+                                + recipient_guidance
+                            ),
+                            field="notifications",
                         )
+                        if allow_policy_additions and auth_customer is not None:
+                            recipient = default_escalation_recipient(auth_customer, eligible)
+                            if recipient is not None:
+                                pending_escalation = (
+                                    NotificationDraft(
+                                        recipient_id=recipient.member_id,
+                                        severity=NotificationSeverity(policy.severity),
+                                        subject=f"Required escalation for {auth_order.order_code}",
+                                        message=(
+                                            f"{policy.code} applies to {auth_order.order_code}. "
+                                            f"{dr.discrepancy_quantity} {auth_order.unit} outstanding. "
+                                            f"Delivery condition: {dr.condition.value}."
+                                        ),
+                                    ),
+                                    (
+                                        f"Added a mandatory escalation to {recipient.name} under {policy.code}. "
+                                        "Review any other proposed recipients separately."
+                                    ),
+                                )
+                            else:
+                                question = (
+                                    f"Who should receive the mandatory escalation for {auth_order.order_code}? "
+                                    "Choose a Manager or the customer's Account Manager." + recipient_guidance
+                                )
+                                normalized_plan.clarification_needed = True
+                                if question not in normalized_plan.clarification_questions:
+                                    normalized_plan.clarification_questions.append(question)
 
     if normalized_plan.delivery_record is not None:
         dr = normalized_plan.delivery_record
@@ -286,9 +330,24 @@ def validate_plan(
             ))
         validate_action_orders(f"{notif.subject} {notif.message}", f"notifications[{idx}].subject")
 
+    if escalation_error is not None:
+        if pending_escalation is not None and not blocking and not normalized_plan.clarification_needed:
+            notification, explanation = pending_escalation
+            normalized_plan.notifications.append(notification)
+            policy_additions.append(explanation)
+        else:
+            blocking.append(escalation_error)
+
+    if not (normalized_plan.delivery_record or normalized_plan.follow_up_tasks or normalized_plan.notifications):
+        blocking.append(ValidationIssue(
+            code="NO_ACTIONS",
+            message="Add at least one actionable record before approval.",
+        ))
+
     result = ValidationResult(
         valid=len(blocking) == 0,
         blocking_errors=blocking,
         warnings=warnings,
+        policy_additions=policy_additions,
     )
     return normalized_plan, result

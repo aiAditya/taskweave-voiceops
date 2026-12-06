@@ -1,10 +1,11 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, Trash2, Wrench, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
+import { getStoredSessionId, validateWorkflowPlan } from "../api/client";
 import {
   DeliveryCondition,
-  DeliveryStatus,
   NotificationChannel,
   NotificationSeverity,
+  PlanValidationPreview,
   ProposedActionPlan,
   ReferenceData,
   TaskPriority,
@@ -12,6 +13,7 @@ import {
 } from "../types/workflow";
 
 interface Props {
+  sessionId: string;
   workflow: WorkflowRun;
   reference: ReferenceData | null;
   busy: boolean;
@@ -21,6 +23,7 @@ interface Props {
 }
 
 export function PlanReviewCard({
+  sessionId,
   workflow,
   reference,
   busy,
@@ -28,16 +31,52 @@ export function PlanReviewCard({
   onReject,
   onClarify,
 }: Props) {
-  const [plan, setPlan] = useState<ProposedActionPlan | null>(workflow.proposed_plan);
+  const [plan, setDraft] = useState<ProposedActionPlan | null>(workflow.proposed_plan);
   const [clarifyText, setClarifyText] = useState("");
   const [confirmedRevision, setConfirmedRevision] = useState<string | null>(null);
   const [showTrace, setShowTrace] = useState(false);
 
+  const [validation, setValidation] = useState<{
+    key: string;
+    result?: PlanValidationPreview;
+    error?: string;
+  } | null>(null);
+  const [validationAttempt, setValidationAttempt] = useState(0);
+  const { workflow_id: workflowId, plan_version: version, plan_hash: hash, status } = workflow;
+  const legacyTextPlan = workflow.input_type === "TEXT" && workflow.raw_instruction === null;
+  const reviewRevision = JSON.stringify([sessionId, workflowId, version, hash, plan]);
+  const validationKey = JSON.stringify([reviewRevision, validationAttempt]);
+  const currentValidation = validation?.key === validationKey ? validation : null;
+
   useEffect(() => {
-    setPlan(workflow.proposed_plan ? structuredClone(workflow.proposed_plan) : null);
-    setClarifyText("");
+    if (status !== "AWAITING_APPROVAL" || !plan || legacyTextPlan) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && getStoredSessionId() === sessionId;
+    const timer = window.setTimeout(() => {
+      validateWorkflowPlan(sessionId, workflowId, plan, version, hash, controller.signal)
+        .then((result) => {
+          if (isCurrent()) setValidation({ key: validationKey, result });
+        })
+        .catch((error: unknown) => {
+          if (isCurrent()) {
+            setValidation({
+              key: validationKey,
+              error: error instanceof Error ? error.message : "Plan validation failed.",
+            });
+          }
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sessionId, workflowId, version, hash, status, plan, validationKey, legacyTextPlan]);
+
+  function setPlan(next: ProposedActionPlan) {
+    setDraft(next);
+    setValidationAttempt((attempt) => attempt + 1);
     setConfirmedRevision(null);
-  }, [workflow]);
+  }
 
   const members = reference?.team_members ?? [];
 
@@ -100,27 +139,35 @@ export function PlanReviewCard({
 
   const updateDelivery = (patch: Partial<NonNullable<ProposedActionPlan["delivery_record"]>>) => {
     if (!plan.delivery_record) return;
-    const next = { ...plan.delivery_record, ...patch };
-    next.discrepancy_quantity = Math.max(
-      0,
-      next.expected_quantity - (next.delivered_quantity ?? 0)
-    );
-    setPlan({ ...plan, delivery_record: next });
+    setPlan({ ...plan, delivery_record: { ...plan.delivery_record, ...patch } });
   };
 
-  const serverBlockingErrors = workflow.validation_result?.blocking_errors ?? [];
-  const hasInvalidEditedQty =
-    plan.delivery_record !== null &&
-    (plan.delivery_record.delivered_quantity === null ||
-      !Number.isInteger(plan.delivery_record.delivered_quantity) ||
-      plan.delivery_record.delivered_quantity < 0 ||
-      plan.delivery_record.delivered_quantity > plan.delivery_record.expected_quantity);
-  const planEdited = JSON.stringify(plan) !== JSON.stringify(workflow.proposed_plan);
-  const legacyTextPlan = workflow.input_type === "TEXT" && workflow.raw_instruction === null;
-  const hasBlockingErrors = (serverBlockingErrors.length > 0 && !planEdited) || hasInvalidEditedQty;
+  const liveResult = currentValidation?.result;
+  const blockingErrors = liveResult?.validation_result.blocking_errors ?? [];
+  const warnings = liveResult?.validation_result.warnings ?? [];
+  const policyAdditions = workflow.validation_result?.policy_additions ?? [];
+  const impact = liveResult?.normalized_plan.delivery_record;
   const isVoice = workflow.input_type === "VOICE";
-  const reviewRevision = JSON.stringify([workflow.workflow_id, workflow.plan_version, workflow.plan_hash, plan]);
   const voiceReviewConfirmed = isVoice && confirmedRevision === reviewRevision;
+  const canApprove = liveResult?.validation_result.valid === true
+    && getStoredSessionId() === sessionId
+    && (!isVoice || voiceReviewConfirmed);
+
+  function addNotification() {
+    if (!plan) return;
+    setPlan({
+      ...plan,
+      notifications: [...plan.notifications, {
+        recipient_id: "",
+        channel: "IN_APP_ALERT",
+        severity: "INFO",
+        subject: plan.delivery_record
+          ? `Delivery update for ${plan.delivery_record.order_code}`
+          : "Workflow update",
+        message: "Please review this update.",
+      }],
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 shadow-xl">
@@ -130,15 +177,13 @@ export function PlanReviewCard({
             <h2 className="text-base font-semibold text-white">
               2. Human-in-the-Loop Plan Review
             </h2>
-            {hasBlockingErrors ? (
-              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-300">
-                Blocked ({serverBlockingErrors.length || 1} Validation Error)
-              </span>
-            ) : (
-              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-                Business Validation Passed (v{workflow.plan_version})
-              </span>
-            )}
+            <span className="text-xs text-slate-300" role="status" aria-live="polite">
+              {legacyTextPlan ? "Original instruction required"
+                : currentValidation?.error ? "Validation unavailable"
+                : !liveResult ? "Checking draft?"
+                : liveResult.validation_result.valid ? "Draft validated"
+                : "Changes required"}
+            </span>
           </div>
           <p className="mt-1 text-xs text-slate-300">
             Transcript: <span className="italic text-slate-200">"{workflow.transcript}"</span>
@@ -177,43 +222,38 @@ export function PlanReviewCard({
         </div>
       )}
 
-      {(hasBlockingErrors || serverBlockingErrors.length > 0) && (
-        <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
-            <XCircle className="h-4 w-4" />
-            {planEdited ? "Original plan errors ? edits are checked on approval" : "Blocking validation errors"}
-          </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-rose-200">
-            {serverBlockingErrors.map((err, i) => (
-              <li key={i}>
-                <code className="font-mono text-rose-300">{err.code}</code>: {err.message}
-              </li>
-            ))}
-            {hasInvalidEditedQty && serverBlockingErrors.length === 0 && (
-              <li>
-                <code className="font-mono text-rose-300">INVALID_QUANTITY</code>: Delivered
-                quantity must be between 0 and {plan.delivery_record?.expected_quantity}.
-              </li>
-            )}
+      {currentValidation?.error && (
+        <div className="mt-4 rounded-xl border border-rose-500/40 p-3 text-sm text-rose-200" role="alert">
+          <p>{currentValidation.error}</p>
+          <button type="button" onClick={() => setValidationAttempt((attempt) => attempt + 1)}
+            className="mt-2 rounded-lg bg-slate-800 px-3 py-1.5 text-slate-100">
+            Retry validation
+          </button>
+        </div>
+      )}
+
+      {blockingErrors.length > 0 && (
+        <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3" role="alert">
+          <h3 className="text-xs font-semibold text-rose-300">Resolve before approval</h3>
+          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-rose-200">
+            {blockingErrors.map((error, index) => <li key={index}>{error.message}</li>)}
           </ul>
         </div>
       )}
 
-      {workflow.validation_warnings.length > 0 && (
+      {(policyAdditions.length > 0 || warnings.length > 0) && (
         <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-            <AlertTriangle className="h-4 w-4" />
-            Policy & Validation Warnings
-          </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-amber-200">
-            {workflow.validation_warnings.map((w, i) => (
-              <li key={i}>{w}</li>
-            ))}
+          <h3 className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <AlertTriangle className="h-4 w-4" /> Policy and validation notes
+          </h3>
+          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-amber-200">
+            {policyAdditions.map((note) => <li key={note}>Original proposal: {note}</li>)}
+            {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
           </ul>
         </div>
       )}
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-3">
+      <fieldset disabled={busy} className="mt-5 grid min-w-0 gap-4 lg:grid-cols-3">
         {/* Delivery Record */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -228,21 +268,12 @@ export function PlanReviewCard({
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <label className="block">
-                  <span className="text-slate-400">Status</span>
-                  <select
-                    value={plan.delivery_record.status}
-                    onChange={(e) =>
-                      updateDelivery({ status: e.target.value as DeliveryStatus })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
-                  >
-                    <option value="DELIVERED">DELIVERED</option>
-                    <option value="PARTIAL">PARTIAL</option>
-                    <option value="DAMAGED">DAMAGED</option>
-                    <option value="REFUSED">REFUSED</option>
-                  </select>
-                </label>
+                <div>
+                  <span className="text-slate-400">Derived status</span>
+                  <p className="mt-1 rounded-lg border border-slate-800 px-2 py-1.5 text-slate-200">
+                    {impact && liveResult?.validation_result.valid ? impact.status : "Pending validation"}
+                  </p>
+                </div>
                 <label className="block">
                   <span className="text-slate-400">Condition</span>
                   <select
@@ -279,7 +310,7 @@ export function PlanReviewCard({
                   <div className="mt-1 rounded-lg border border-slate-800 bg-slate-900/50 px-2 py-1.5 text-slate-300">
                     {plan.delivery_record.expected_quantity} /{" "}
                     <span className="text-amber-300">
-                      {plan.delivery_record.discrepancy_quantity} short
+                      {impact && liveResult?.validation_result.valid ? `${impact.discrepancy_quantity} short` : "Checking shortage"}
                     </span>
                   </div>
                 </div>
@@ -379,6 +410,7 @@ export function PlanReviewCard({
               <div key={idx} className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <select
+                    aria-label={`Recipient for notification ${idx + 1}`}
                     value={n.recipient_id}
                     onChange={(e) => {
                       const next = [...plan.notifications];
@@ -387,6 +419,7 @@ export function PlanReviewCard({
                     }}
                     className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200"
                   >
+                    <option value="" disabled>Select recipient</option>
                     {members.map((m) => (
                       <option key={m.member_id} value={m.member_id}>
                         {m.name} ({m.role})
@@ -453,14 +486,19 @@ export function PlanReviewCard({
                 />
               </div>
             ))}
-            {plan.notifications.length === 0 && (
-              <p className="text-xs text-slate-500">No notifications proposed.</p>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={addNotification}
+              className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-50"
+            >
+              Add notification
+            </button>
           </div>
         </div>
-      </div>
+      </fieldset>
 
-      {(serverBlockingErrors.length > 0 || legacyTextPlan || isVoice) && (
+      {(blockingErrors.length > 0 || legacyTextPlan || isVoice) && (
         <form
           className="mt-4 flex gap-2"
           onSubmit={(event) => {
@@ -507,8 +545,10 @@ export function PlanReviewCard({
         </button>
         <button
           type="button"
-          disabled={busy || hasBlockingErrors || legacyTextPlan || (isVoice && !voiceReviewConfirmed)}
-          onClick={() => onApprove(workflow.workflow_id, plan, voiceReviewConfirmed)}
+          disabled={busy || !canApprove}
+          onClick={() => {
+            if (canApprove) onApprove(workflow.workflow_id, plan, voiceReviewConfirmed);
+          }}
           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500 disabled:opacity-50"
         >
           <CheckCircle2 className="h-4 w-4" />

@@ -200,8 +200,10 @@ export function App() {
 
         <VoiceRecorder key={session?.session_id} busy={busy || resetting || !session} onSubmitVoice={handleVoice} onSubmitText={handleText} />
 
-        {activeWorkflow && (
+        {activeWorkflow && session && (
           <PlanReviewCard
+            key={JSON.stringify([session.session_id, activeWorkflow.workflow_id, activeWorkflow.plan_version, activeWorkflow.plan_hash])}
+            sessionId={session.session_id}
             workflow={activeWorkflow}
             reference={reference}
             busy={busy || resetting}

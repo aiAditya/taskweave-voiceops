@@ -5,10 +5,11 @@ from app.config import settings
 from app.dependencies import (
     get_execution_service,
     get_workflow_service,
+    rate_limit_plan_validation,
     rate_limit_planning,
     require_session_id,
 )
-from app.domain.models import ExecutionResult, ProposedActionPlan, WorkflowRun
+from app.domain.models import ExecutionResult, ProposedActionPlan, ValidationResult, WorkflowRun
 from app.modules.execution.service import ExecutionService
 from app.modules.workflow.service import WorkflowService
 
@@ -23,11 +24,23 @@ class ClarifyWorkflowRequest(BaseModel):
     clarification_text: str = Field(min_length=1, max_length=2000)
 
 
-class ApproveWorkflowRequest(BaseModel):
-    idempotency_key: str = Field(min_length=8, max_length=128)
-    approved_plan: ProposedActionPlan | None = None
+class ReviewedRevision(BaseModel):
     expected_plan_version: int = Field(ge=1)
     expected_plan_hash: str = Field(min_length=1, max_length=64)
+
+
+class ValidateWorkflowRequest(ReviewedRevision):
+    draft_plan: ProposedActionPlan
+
+
+class ValidateWorkflowResponse(BaseModel):
+    normalized_plan: ProposedActionPlan
+    validation_result: ValidationResult
+
+
+class ApproveWorkflowRequest(ReviewedRevision):
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    approved_plan: ProposedActionPlan | None = None
     voice_review_confirmed: bool = False
 
 
@@ -85,6 +98,23 @@ async def clarify_workflow(
         workflow_id=workflow_id,
         clarification_text=payload.clarification_text,
     )
+
+
+@router.post(
+    "/{workflow_id}/validate",
+    response_model=ValidateWorkflowResponse,
+    dependencies=[Depends(rate_limit_plan_validation)],
+)
+def validate_workflow(
+    workflow_id: str,
+    payload: ValidateWorkflowRequest,
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> ValidateWorkflowResponse:
+    plan, result = service.validate_review(
+        session_id, workflow_id, payload.draft_plan, payload.expected_plan_version, payload.expected_plan_hash
+    )
+    return ValidateWorkflowResponse(normalized_plan=plan, validation_result=result)
 
 
 @router.post("/{workflow_id}/approve", response_model=ExecutionResult)

@@ -173,6 +173,7 @@ class ValidationIssue(BaseModel):
 class ValidationResult(BaseModel):
     valid: bool
     blocking_errors: list[ValidationIssue] = Field(default_factory=list)
+    policy_additions: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

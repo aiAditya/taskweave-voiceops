@@ -12,13 +12,14 @@ from app.domain.models import (
     InputType,
     ProposedActionPlan,
     ToolTraceEntry,
+    ValidationResult,
     WorkflowRun,
     WorkflowStatus,
 )
 from app.domain.order_codes import order_references
 from app.domain.state_machine import validate_transition
 from app.modules.agent.planner import PlanningAgentProtocol
-from app.modules.validation.service import compute_plan_hash, validate_plan
+from app.modules.validation.service import check_review_revision, compute_plan_hash, validate_plan
 from app.modules.voice.service import validate_audio_upload
 from app.repositories.firestore_repo import SessionRepository
 
@@ -39,14 +40,8 @@ class WorkflowService:
         bump_version: bool = False,
     ) -> WorkflowRun:
         source = wf.model_copy(update={"transcript": transcript})
-        normalized_plan, validation_result = validate_plan(
-            plan=plan,
-            order_authority=source.order_authority,
-            quantity_authority=source.quantity_authority,
-            orders=self._repo.list_orders(session_id),
-            customers=self._repo.list_customers(session_id),
-            team_members=self._repo.list_team_members(session_id),
-            existing_deliveries=self._repo.list_deliveries(session_id),
+        normalized_plan, validation_result = self._validate_draft(
+            session_id, source, plan, allow_policy_additions=True
         )
 
         clarification_questions = list(normalized_plan.clarification_questions)
@@ -81,6 +76,43 @@ class WorkflowService:
             }
         )
         return self._finish_planning(session_id, wf, updated)
+
+    def _validate_draft(
+        self,
+        session_id: str,
+        workflow: WorkflowRun,
+        plan: ProposedActionPlan,
+        *,
+        allow_policy_additions: bool = False,
+    ) -> tuple[ProposedActionPlan, ValidationResult]:
+        return validate_plan(
+            plan=plan,
+            order_authority=workflow.order_authority,
+            quantity_authority=workflow.quantity_authority,
+            orders=self._repo.list_orders(session_id),
+            customers=self._repo.list_customers(session_id),
+            team_members=self._repo.list_team_members(session_id),
+            existing_deliveries=self._repo.list_deliveries(session_id),
+            allow_policy_additions=allow_policy_additions,
+        )
+
+    def validate_review(
+        self,
+        session_id: str,
+        workflow_id: str,
+        plan: ProposedActionPlan,
+        expected_plan_version: int,
+        expected_plan_hash: str,
+    ) -> tuple[ProposedActionPlan, ValidationResult]:
+        workflow = self._repo.get_workflow(session_id, workflow_id)
+        check_review_revision(workflow, expected_plan_version, expected_plan_hash)
+        if workflow.input_type == InputType.TEXT and workflow.raw_instruction is None:
+            raise PlanValidationError("Restate the original instruction before approving this legacy plan.")
+        response = self._validate_draft(session_id, workflow, plan)
+        # Detect a concurrent replan or decision while reading reference records.
+        current = self._repo.get_workflow(session_id, workflow_id)
+        check_review_revision(current, expected_plan_version, expected_plan_hash)
+        return response
 
     def _finish_planning(
         self, session_id: str, original: WorkflowRun, updated: WorkflowRun

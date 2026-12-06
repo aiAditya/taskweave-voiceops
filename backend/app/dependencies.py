@@ -49,6 +49,7 @@ class SlidingWindowRateLimiter:
 
 _session_limiter = SlidingWindowRateLimiter(settings.rate_limit_sessions_per_minute)
 _plan_limiter = SlidingWindowRateLimiter(settings.rate_limit_plans_per_minute)
+_validation_limiter = SlidingWindowRateLimiter(settings.rate_limit_validations_per_minute)
 
 
 def _client_ip(request: Request) -> str:
@@ -61,6 +62,10 @@ def rate_limit_session_creation(request: Request) -> None:
 
 def rate_limit_planning(request: Request) -> None:
     _plan_limiter.check(_client_ip(request))
+
+
+def rate_limit_plan_validation(request: Request) -> None:
+    _validation_limiter.check(_client_ip(request))
 
 
 @lru_cache(maxsize=1)

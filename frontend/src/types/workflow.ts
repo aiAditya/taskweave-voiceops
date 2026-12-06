@@ -106,7 +106,13 @@ export interface ValidationIssue {
 export interface ValidationResult {
   valid: boolean;
   blocking_errors: ValidationIssue[];
+  policy_additions: string[];
   warnings: string[];
+}
+
+export interface PlanValidationPreview {
+  normalized_plan: ProposedActionPlan;
+  validation_result: ValidationResult;
 }
 
 export interface WorkflowRun {

@@ -3,7 +3,8 @@ from typing import Any, Callable
 
 from app.domain.models import ToolTraceEntry
 from app.domain.order_codes import normalize_order_code
-from app.modules.validation.service import requires_manager_escalation
+from app.modules.validation.policy import delivery_policy, escalation_recipients
+from app.modules.validation.service import delivered_total
 from app.repositories.firestore_repo import SessionRepository
 
 
@@ -130,46 +131,73 @@ def build_read_only_tools(
         }
 
     def check_delivery_policy(
-        discrepancy_quantity: int,
-        condition: str,
-        customer_tier: str,
+        discrepancy_quantity: int | None = None,
+        condition: str = "GOOD",
+        customer_tier: str | None = None,
+        order_id: str | None = None,
+        delivered_quantity: int | None = None,
     ) -> dict[str, Any]:
-        """Evaluate deterministic company SOPs for discrepancies, damage, and escalations."""
+        """Retrieve the SOP and eligible escalation recipients for a grounded order.
+
+        Pass order_id, delivered_quantity and condition for a proposed delivery.
+        Without an order, the discrepancy and tier describe a generic policy only.
+        """
         t0 = time.perf_counter()
         cond = condition.strip().upper()
-        tier = customer_tier.strip().upper()
-
-        requires_escalation = requires_manager_escalation(discrepancy_quantity, cond, tier)
-        if cond == "REFUSED" or (tier == "ENTERPRISE" and discrepancy_quantity > 0):
-            severity = "HIGH"
-            policy_code = "SOP-SHORTAGE-ENT-01"
-            follow_ups = ["Create replacement/credit review task within 4h Enterprise SLA"]
-        elif requires_escalation:
-            severity = "WARNING"
-            policy_code = "SOP-DISCREPANCY-STD-02"
-            follow_ups = ["Create warehouse inspection follow-up task within 24h"]
-        else:
-            severity = "INFO"
-            policy_code = "SOP-STANDARD-DELIVERY"
-            follow_ups = []
-
+        tier = (customer_tier or "").strip().upper()
+        customer = None
+        candidates = []
+        if order_id is not None:
+            order = next((o for o in repo.list_orders(session_id) if o.order_id == order_id), None)
+            if order is not None:
+                customer = next(
+                    (c for c in repo.list_customers(session_id) if c.customer_id == order.customer_id), None
+                )
+            if order is None or customer is None or delivered_quantity is None or delivered_quantity < 0:
+                result: dict[str, Any] = {
+                    "resolved": False,
+                    "message": "The order, customer or delivered quantity could not be grounded. Request clarification.",
+                }
+            else:
+                tier = customer.tier.value
+                discrepancy_quantity = max(
+                    0, order.expected_quantity - delivered_total(order, repo.list_deliveries(session_id))
+                    - delivered_quantity,
+                )
+                candidates = escalation_recipients(customer, repo.list_team_members(session_id))
+        if order_id is None or (customer is not None and delivered_quantity is not None and delivered_quantity >= 0):
+            policy = delivery_policy(discrepancy_quantity or 0, cond, tier)
+            result = {
+                "resolved": order_id is not None,
+                "requires_manager_escalation": policy.requires_escalation,
+                "recommended_severity": policy.severity,
+                "recommended_follow_ups": list(policy.recommended_follow_ups),
+                "policy_code": policy.code,
+                "discrepancy_quantity": discrepancy_quantity,
+                "eligible_escalation_recipients": [
+                    {
+                        "member_id": member.member_id,
+                        "name": member.name,
+                        "role": member.role.value,
+                        "is_account_manager": customer is not None and member.member_id == customer.account_manager_id,
+                    }
+                    for member in candidates
+                ],
+            }
         trace_sink.append(
             ToolTraceEntry(
                 tool="check_delivery_policy",
                 args={
+                    "order_id": order_id,
+                    "delivered_quantity": delivered_quantity,
                     "discrepancy_quantity": discrepancy_quantity,
-                    "condition": condition,
-                    "customer_tier": customer_tier,
+                    "condition": cond,
+                    "customer_tier": tier,
                 },
                 duration_ms=int((time.perf_counter() - t0) * 1000),
             )
         )
-        return {
-            "requires_manager_escalation": requires_escalation,
-            "recommended_severity": severity,
-            "recommended_follow_ups": follow_ups,
-            "policy_code": policy_code,
-        }
+        return result
 
     return [
         lookup_order,

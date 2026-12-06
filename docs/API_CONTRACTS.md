@@ -97,6 +97,17 @@ Submits follow-up text while the workflow needs clarification or awaits approval
 - **Request Body:** `{ "clarification_text": "It was order ORD-1042 for Acme Logistics." }`
 - **Response `200 OK`:** Updated `WorkflowResponse`.
 
+### `POST /api/v1/workflows/{workflow_id}/validate`
+
+Validates the exact edited draft for an `AWAITING_APPROVAL` workflow in the current demo session. Use the same reviewed version and hash used for approval.
+
+- **Request body:** `draft_plan` (complete `ProposedActionPlan`), `expected_plan_version`, `expected_plan_hash`.
+- **Response `200 OK`:** `normalized_plan` and `validation_result`. Check `validation_result.valid`; an invalid draft also returns 200 so issues can be shown inline. The normalized preview includes current derived delivery status and shortage.
+- **Errors:** `404 WORKFLOW_NOT_FOUND`, `409 STALE_PLAN`, `409 INVALID_STATE_TRANSITION`, `422` for invalid request shape or a legacy text workflow missing its original report, and `429 RATE_LIMIT_EXCEEDED`.
+- This read-only check does not call Gemini, consume planning quota, save the draft, or approve the workflow. Approval revalidates inside the transaction and still requires voice confirmation when applicable.
+
+After initial planning or clarification, `validation_result.policy_additions` describes mandatory notifications the server added to the proposed plan. Live validation reports any missing escalation in an edited draft so the reviewer can restore or correct it before approving.
+
 ### `POST /api/v1/workflows/{workflow_id}/approve`
 Human approval gate. Triggers deterministic validation and atomic Firestore execution.
 - **Request Body:**

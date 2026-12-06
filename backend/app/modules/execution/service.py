@@ -7,7 +7,6 @@ from app.domain.exceptions import (
     DomainError,
     DuplicateDeliveryError,
     PlanValidationError,
-    StalePlanError,
 )
 from app.domain.models import (
     AuditLog,
@@ -22,7 +21,7 @@ from app.domain.models import (
     WorkflowStatus,
 )
 from app.domain.state_machine import validate_transition
-from app.modules.validation.service import validate_plan
+from app.modules.validation.service import check_review_revision, delivered_total, validate_plan
 from app.repositories.firestore_repo import ExecutionSnapshot, ExecutionWrite, SessionRepository
 
 
@@ -78,24 +77,7 @@ class ExecutionService:
     ) -> ExecutionWrite:
         workflow = snapshot.workflow
         workflow_id = workflow.workflow_id
-        validate_transition(workflow_id, workflow.status, WorkflowStatus.APPROVED)
-
-        if expected_plan_version is None or not expected_plan_hash or not workflow.plan_hash:
-            raise StalePlanError("Approval requires the reviewed plan version and hash.")
-
-        if expected_plan_version != workflow.plan_version:
-            raise StalePlanError(
-                f"Plan version mismatch: expected {expected_plan_version}, current is {workflow.plan_version}.",
-                details={
-                    "expected_plan_version": expected_plan_version,
-                    "current_plan_version": workflow.plan_version,
-                },
-            )
-        if expected_plan_hash != workflow.plan_hash:
-            raise StalePlanError(
-                "Plan hash mismatch: workflow plan has changed since it was loaded.",
-                details={"expected_plan_hash": expected_plan_hash},
-            )
+        check_review_revision(workflow, expected_plan_version, expected_plan_hash)
 
         plan = edited_plan or workflow.proposed_plan
         if plan is None:
@@ -230,13 +212,9 @@ class ExecutionService:
         order = None
         if delivery_entity is not None:
             current_order = next(o for o in snapshot.orders if o.order_id == delivery_entity.order_id)
-            recorded_total = sum(
-                record.delivered_quantity for record in snapshot.deliveries
-                if record.order_id == current_order.order_id
-            )
             order = current_order.model_copy(update={
                 "status": delivery_entity.status.value,
-                "delivered_total": max(current_order.delivered_total, recorded_total)
+                "delivered_total": delivered_total(current_order, snapshot.deliveries)
                 + delivery_entity.delivered_quantity,
             })
 
