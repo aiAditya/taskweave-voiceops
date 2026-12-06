@@ -1438,3 +1438,208 @@ def test_validating_a_voice_draft_does_not_confirm_the_recognized_delivery():
         assert repo.get_session(sid).workflows_used == 1
     finally:
         app.dependency_overrides.clear()
+
+
+
+MULTILINGUAL_CASES = [
+    (["en"], "Order one zero four two. Eight pallets delivered. Two pallets damaged."),
+    (["hi"], "ऑर्डर एक हज़ार बयालीस में से आठ पैलेट डिलीवर हुए। दो पैलेट खराब हैं।"),
+    (["hi", "en"], "Order 1042 ke 10 pallets mein se 8 deliver ho gaye hain. Baaki 2 damaged hain aur warehouse mein return kar diye. Manager ko notify kar do aur replacement task create karo."),
+    (["mr"], "ऑर्डर क्रमांक १०४२. आठ पॅलेट पोहोचले. दोन पॅलेट खराब आहेत."),
+    (["kn"], "ಆರ್ಡರ್ ಒಂದು ಸಾವಿರ ನಲವತ್ತೆರಡು. ಎಂಟು pallets ತಲುಪಿದವು. ಎರಡು pallets ಗೆ ಹಾನಿ."),
+    (["te"], "ఆర్డర్ ౧౦౪౨. ఎనిమిది pallets చేరాయి. రెండు pallets దెబ్బతిన్నాయి."),
+]
+
+
+@pytest.mark.parametrize(("languages", "report"), MULTILINGUAL_CASES)
+def test_multilingual_voice_transcript_and_confirmation(languages, report):
+    def planner(_sid, _text):
+        return _make_plan(transcript=report, with_notification=False).model_copy(
+            update={"detected_languages": languages}
+        )
+
+    client, repo = _setup_client(planner)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        response = client.post("/api/v1/workflows/voice", headers=headers,
+                               files={"audio": ("clip.webm", b"mock-audio", "audio/webm")})
+        assert response.status_code == 200
+        workflow = response.json()
+        assert workflow["transcript"] == report
+        assert workflow["detected_languages"] == languages
+        assert workflow["status"] == "AWAITING_APPROVAL", workflow["validation_result"]
+        assert workflow["validation_result"]["valid"]
+        assert workflow["validation_result"]["policy_additions"]
+        assert workflow["initial_voice_timing"]["planning_ms"] >= 0
+        assert workflow["initial_voice_timing"]["validation_ms"] >= 0
+        plan = workflow["proposed_plan"]
+        delivery = plan["delivery_record"]
+        assert delivery["order_code"] == "ORD-1042"
+        assert delivery["customer_name"] == "Acme Logistics Corp"
+        assert delivery["expected_quantity"] == 10
+        assert delivery["delivered_quantity"] == 8
+        assert delivery["discrepancy_quantity"] == 2
+        assert delivery["condition"] == "DAMAGED"
+        assert plan["follow_up_tasks"]
+        assert plan["notifications"][0]["recipient_id"] == "tm_sarah"
+        url = f"/api/v1/workflows/{workflow['workflow_id']}/approve"
+        denied = _approve(client, url, headers=headers, json={"idempotency_key": "voice-test-confirm"})
+        assert denied.status_code == 422
+        assert repo.list_deliveries(sid) == []
+        allowed = _approve(client, url, headers=headers, json={
+            "idempotency_key": "voice-test-confirm", "voice_review_confirmed": True,
+        })
+        assert allowed.status_code == 200
+        assert [entry.delivered_quantity for entry in repo.list_deliveries(sid)] == [8]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(("report", "expected"), [
+    ("ऑर्डर १०४२ या १०४४। आठ पैलेट डिलीवर हुए।", "AMBIGUOUS_ORDER"),
+    ("ऑर्डर १०४२। आठ या नौ पैलेट डिलीवर हुए।", "AMBIGUOUS_QUANTITY"),
+    ("ऑर्डर १०४२। सात पैलेट डिलीवर हुए।", "REPORTED_QUANTITY_MISMATCH"),
+    ("ऑर्डर १०४२। पचास पैलेट डिलीवर हुए।", "REPORTED_QUANTITY_MISMATCH"),
+    ("ऑर्डर १०४२ डिलीवर हुआ।", "UNVERIFIED_RECOGNITION"),
+    ("ऑर्डर [unclear]। आठ पैलेट डिलीवर हुए।", "AMBIGUOUS_ORDER"),
+    ("Order 1044 ke 10 pallets mein se 8 deliver ho gaye hain.", "ORDER_ID_MISMATCH"),
+    ("Order 1042 ke 10 crates mein se 8 crates deliver ho gaye hain.", "REPORTED_UNIT_MISMATCH"),
+    ("ORD-1042 delivered eight pallets in good condition.", "REPORTED_CONDITION_MISMATCH"),
+])
+def test_voice_recognition_conflicts_never_reach_approval(report, expected):
+    client, repo = _setup_client(lambda *_: _make_plan(transcript=report))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/voice", headers=headers,
+                               files={"audio": ("clip.webm", b"mock-audio", "audio/webm")}).json()
+        assert workflow["status"] == "NEEDS_CLARIFICATION", workflow["validation_result"]
+        assert expected in {issue["code"] for issue in workflow["validation_result"]["blocking_errors"]}
+        response = _approve(client, f"/api/v1/workflows/{workflow['workflow_id']}/approve",
+                            headers=headers, json={"idempotency_key": "voice-evidence", "voice_review_confirmed": True})
+        assert response.status_code == 409
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(("languages", "report"), MULTILINGUAL_CASES[1:])
+def test_multilingual_typed_authority_does_not_use_rewritten_transcript(languages, report):
+    client, repo = _setup_client(lambda *_: _make_plan(transcript="ORD-1042 delivered seven", delivered_quantity=7))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers, json={"instruction": report}).json()
+        assert workflow["raw_instruction"] == report
+        assert workflow["validation_result"]["valid"] is False
+        assert any(issue["code"] == "REPORTED_QUANTITY_MISMATCH"
+                   for issue in workflow["validation_result"]["blocking_errors"])
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_voice_clarification_preserves_original_transcript_and_rejects_old_revision():
+    report = "ऑर्डर १०४२। आठ पैलेट डिलीवर हुए।"
+
+    def planner(_sid, instruction):
+        if instruction == "voice":
+            return _make_plan(transcript=report).model_copy(update={"detected_languages": ["hi"]})
+        return _make_plan(transcript="Order ORD-1042 delivered 7 pallets", delivered_quantity=7)
+
+    client, repo = _setup_client(planner)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        initial = client.post("/api/v1/workflows/voice", headers=headers,
+                              files={"audio": ("clip.webm", b"mock-audio", "audio/webm")}).json()
+        assert initial["status"] == "AWAITING_APPROVAL"
+        url = f"/api/v1/workflows/{initial['workflow_id']}"
+        corrected = client.post(f"{url}/clarify", headers=headers,
+                                json={"clarification_text": "Correction: 7 pallets delivered."}).json()
+        assert corrected["status"] == "AWAITING_APPROVAL"
+        assert corrected["transcript"] == report
+        assert corrected["detected_languages"] == ["hi"]
+        assert corrected["initial_voice_timing"] == initial["initial_voice_timing"]
+        assert corrected["proposed_plan"]["delivery_record"]["delivered_quantity"] == 7
+        stale = client.post(f"{url}/approve", headers=headers, json={
+            "idempotency_key": "stale-voice-review", "voice_review_confirmed": True,
+            "expected_plan_version": initial["plan_version"], "expected_plan_hash": initial["plan_hash"],
+        })
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "STALE_PLAN"
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(("payload", "mime"), [(b"", "audio/webm"), (b"fake", "video/webm")])
+def test_invalid_audio_never_calls_the_agent(payload, mime):
+    def unexpected_planner(*_):
+        pytest.fail("Invalid audio reached the planner")
+
+    client, repo = _setup_client(unexpected_planner)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        response = client.post("/api/v1/workflows/voice", headers={"X-Demo-Session-Id": sid},
+                               files={"audio": ("clip.webm", payload, mime)})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "INVALID_AUDIO"
+        assert repo.get_session(sid).workflows_used == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+
+def test_spoken_clarification_is_revision_scoped_and_requires_voice_confirmation():
+    heard = []
+
+    def planner(_sid, report):
+        heard.append(report)
+        if report == "voice":
+            return _make_plan(transcript="Order ORD-1042 delivered 8 pallets. Two damaged.")
+        return _make_plan(transcript=report, delivered_quantity=None)
+
+    client, repo = _setup_client(planner)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        other = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        report = "Order ORD-1042 arrived damaged."
+        initial = client.post("/api/v1/workflows/text", headers=headers,
+                              json={"instruction": report}).json()
+        assert initial["status"] == "NEEDS_CLARIFICATION"
+        path = f"/api/v1/workflows/{initial['workflow_id']}"
+        clip = {"audio": ("clip.webm", b"fake-audio", "audio/webm")}
+        revision = {
+            "expected_plan_version": initial["plan_version"],
+            "expected_plan_hash": initial["plan_hash"],
+        }
+        assert client.post(f"{path}/clarify/voice", headers={"X-Demo-Session-Id": other},
+                           files=clip, data=revision).status_code == 404
+        assert client.post(f"{path}/clarify/voice", headers=headers, files=clip,
+                           data={**revision, "expected_plan_hash": "stale"}).status_code == 409
+        assert repo.get_session(sid).workflows_used == 1
+        corrected = client.post(f"{path}/clarify/voice", headers=headers, files=clip, data=revision)
+        assert corrected.status_code == 200
+        revised = corrected.json()
+        assert revised["status"] == "AWAITING_APPROVAL", revised["validation_result"]
+        assert revised["transcript"] == initial["transcript"]
+        assert revised["clarifications"] == ["Order ORD-1042 delivered 8 pallets. Two damaged."]
+        assert revised["plan_version"] == initial["plan_version"] + 1
+        assert revised["voice_clarification_received"] is True
+        assert heard == [report, "voice"]
+        assert repo.get_session(sid).workflows_used == 2
+        blocked = _approve(client, f"{path}/approve", headers=headers, json={"idempotency_key": "clarify-confirm"})
+        assert blocked.status_code == 422
+        assert client.post(f"{path}/approve", headers=headers, json={
+            **revision, "idempotency_key": "clarify-old-plan", "voice_review_confirmed": True,
+        }).status_code == 409
+        success = _approve(client, f"{path}/approve", headers=headers, json={
+            "idempotency_key": "clarify-confirm", "voice_review_confirmed": True,
+        })
+        assert success.status_code == 200
+        assert len(repo.list_deliveries(sid)) == 1
+    finally:
+        app.dependency_overrides.clear()

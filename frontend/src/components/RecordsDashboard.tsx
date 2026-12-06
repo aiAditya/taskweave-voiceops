@@ -12,6 +12,8 @@ interface Props {
   deliveries: DeliveryRecord[];
   tasks: FollowUpTask[];
   notifications: NotificationRecord[];
+  refreshing: boolean;
+  onRefresh: () => void;
   auditLogs: AuditLog[];
   reference: ReferenceData | null;
 }
@@ -22,6 +24,8 @@ export function RecordsDashboard({
   deliveries,
   tasks,
   notifications,
+  refreshing,
+  onRefresh,
   auditLogs,
   reference,
 }: Props) {
@@ -128,8 +132,12 @@ export function RecordsDashboard({
 
         {tab === "notifications" && (
           <div className="space-y-2.5">
+            <button type="button" disabled={refreshing} onClick={onRefresh}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 disabled:opacity-50">
+              Refresh delivery status
+            </button>
             {notifications.length === 0 && (
-              <p className="text-xs text-slate-500">No manager notifications sent yet.</p>
+              <p className="text-xs text-slate-500">No approved notifications yet.</p>
             )}
             {notifications.map((n) => (
               <div
@@ -139,12 +147,16 @@ export function RecordsDashboard({
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-white">{n.subject}</span>
                   <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">
-                    {n.channel} · {n.severity}
+                    {n.channel === "SLACK" ? "Slack live" : n.channel === "SLACK_SIMULATED" ? "Slack simulated" : n.channel} · {n.severity}
                   </span>
                 </div>
                 <p className="mt-1 text-slate-300">{n.message}</p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  To: {memberName(n.recipient_id)} · Status: {n.status}
+                  {n.channel === "SLACK" ? "Plan recipient" : "To"}: {memberName(n.recipient_id)} · Status: {n.status === "SENT_SIMULATED" ? "Simulated"
+                    : n.status === "PENDING" ? "Pending operator dispatch"
+                    : n.status === "SENT" ? "Delivered to Slack"
+                    : n.status === "UNKNOWN" ? "Delivery uncertain"
+                    : n.status === "FAILED" ? "Delivery failed" : n.status}
                 </p>
               </div>
             ))}

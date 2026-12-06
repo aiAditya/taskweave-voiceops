@@ -43,7 +43,7 @@ class FakePlanningAgent:
 
 def _valid_plan() -> ProposedActionPlan:
     return ProposedActionPlan(
-        transcript="Order ORD-1042 delivered to Acme, 2 pallets damaged, notify Sarah.",
+        transcript="Order ORD-1042: 8 pallets accepted by Acme, 2 pallets damaged, notify Sarah.",
         confidence_score=0.95,
         clarification_needed=False,
         validation_warnings=["2 pallets short of expected 10 pallets on ORD-1042."],

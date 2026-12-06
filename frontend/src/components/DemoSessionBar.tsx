@@ -56,7 +56,7 @@ export function DemoSessionBar({ session, resetting, onReset, onRunSample, busy 
                 {session.session_id.slice(0, 8)}
               </code>
               <span className="mx-2 text-slate-600">|</span>
-              <span className="text-slate-400">Model calls:</span>{" "}
+              <span className="text-slate-400">Planning requests:</span>{" "}
               <span className="font-medium text-white">
                 {session.workflows_used}/{session.max_workflows}
               </span>

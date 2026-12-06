@@ -18,6 +18,7 @@ from app.domain.models import (
 )
 from app.domain.order_codes import extract_order_codes_from_text, normalize_order_code
 from app.domain.state_machine import validate_transition
+from app.domain.voice_language import canonical_delivery_unit
 from app.modules.execution.duplicate_guard import check_delivery_duplicate
 from app.modules.validation.policy import (
     default_escalation_recipient,
@@ -83,6 +84,8 @@ def validate_plan(
     team_members: list[TeamMember],
     existing_deliveries: list[DeliveryRecord],
     allow_policy_additions: bool = False,
+    require_delivery_evidence: bool = False,
+    described_delivery: tuple[set[str], str | None] | None = None,
 ) -> tuple[ProposedActionPlan, ValidationResult]:
     """Validate a draft against the session's authoritative data."""
     policy_additions: list[str] = []
@@ -121,11 +124,24 @@ def validate_plan(
 
     if normalized_plan.delivery_record is not None:
         dr = normalized_plan.delivery_record
+        if require_delivery_evidence and (not explicit_codes or (reported_quantity is None and not ambiguous_quantity)):
+            blocking.append(ValidationIssue(
+                code="UNVERIFIED_RECOGNITION",
+                message="State the exact order code and delivered quantity so they can be verified before approval.",
+                field="delivery_record",
+            ))
         if ambiguous_quantity:
             blocking.append(ValidationIssue(
                 code="AMBIGUOUS_QUANTITY",
                 message="State the delivered quantity explicitly. Include any damaged or missing quantities separately.",
                 field="delivery_record.delivered_quantity",
+            ))
+        reported_units, reported_condition = described_delivery or (set(), None)
+        if reported_condition is not None and reported_condition != dr.condition.value:
+            blocking.append(ValidationIssue(
+                code="REPORTED_CONDITION_MISMATCH",
+                message="Confirm the delivery condition. The proposed condition differs from the original report.",
+                field="delivery_record.condition",
             ))
         auth_order = orders_by_id.get(dr.order_id)
         if auth_order is None:
@@ -137,6 +153,12 @@ def validate_plan(
                 )
             )
         else:
+            if reported_units and reported_units != {canonical_delivery_unit(auth_order.unit)}:
+                blocking.append(ValidationIssue(
+                    code="REPORTED_UNIT_MISMATCH",
+                    message=f"Confirm the reported delivery units. {auth_order.order_code} is tracked in {auth_order.unit}.",
+                    field="delivery_record.delivered_quantity",
+                ))
             norm_dr_code = normalize_order_code(dr.order_code) or dr.order_code.upper()
             if norm_dr_code != auth_order.order_code.upper():
                 blocking.append(

@@ -119,6 +119,9 @@ export interface WorkflowRun {
   workflow_id: string;
   status: WorkflowStatus;
   input_type: "VOICE" | "TEXT";
+  voice_clarification_received: boolean;
+  detected_languages: Array<"en" | "hi" | "mr" | "kn" | "te" | "und">;
+  initial_voice_timing: { planning_ms: number; validation_ms: number } | null;
   transcript: string;
   raw_instruction: string | null;
   clarifications: string[];
@@ -148,6 +151,7 @@ export interface ExecutionResult {
     audit_log_id: string;
   };
   executed_at: string;
+  approval_ms: number | null;
 }
 
 export interface DeliveryRecord extends DeliveryRecordDraft {
@@ -173,7 +177,7 @@ export interface NotificationRecord {
   notification_id: string;
   workflow_id: string;
   recipient_id: string;
-  channel: NotificationChannel;
+  channel: NotificationChannel | "SLACK";
   severity: NotificationSeverity;
   subject: string;
   message: string;

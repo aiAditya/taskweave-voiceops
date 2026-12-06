@@ -31,8 +31,15 @@ import {
   WorkflowRun,
 } from "./types/workflow";
 
+import type { VoiceClip } from "./voiceCapture";
+
 export function App() {
   const sessionGeneration = useRef(0);
+  const voiceRequest = useRef<AbortController | null>(null);
+  const [voiceStage, setVoiceStage] = useState<"uploading" | "processing" | null>(null);
+  const [voiceTimes, setVoiceTimes] = useState<{
+    workflowId: string; recordingMs: number; uploadMs: number | null; requestMs: number;
+  } | null>(null);
   const resetInFlight = useRef(false);
   const approvalAttempt = useRef<{ request: string; key: string } | null>(null);
   const [session, setSession] = useState<DemoSession | null>(null);
@@ -73,6 +80,7 @@ export function App() {
           setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed to initialize demo session." });
         }
       });
+    return () => voiceRequest.current?.abort();
   }, [refreshAll]);
 
   async function runOperation(
@@ -80,7 +88,7 @@ export function App() {
     fallback: string,
   ) {
     const sessionId = session?.session_id;
-    if (!sessionId || sessionId !== getStoredSessionId() || resetInFlight.current) return;
+    if (!sessionId || sessionId !== getStoredSessionId() || resetInFlight.current) return false;
     const generation = sessionGeneration.current;
     const isCurrent = () => generation === sessionGeneration.current && sessionId === getStoredSessionId();
     setBusy(true);
@@ -88,19 +96,47 @@ export function App() {
     try {
       await action(isCurrent);
       if (isCurrent()) await refreshAll(sessionId, generation);
+      return isCurrent();
     } catch (err) {
       if (isCurrent()) setBanner({ type: "error", text: err instanceof Error ? err.message : fallback });
+      return false;
     } finally {
       if (isCurrent()) setBusy(false);
     }
   }
 
-  function handleVoice(blob: Blob) {
-    return runOperation(async (isCurrent) => {
-      setActiveWorkflow(null);
-      const workflow = await submitVoiceWorkflow(blob);
-      if (isCurrent()) setActiveWorkflow(workflow);
-    }, "Voice planning failed.");
+  async function handleVoice(clip: VoiceClip, clarification?: WorkflowRun): Promise<boolean> {
+    if (!session || voiceRequest.current) return false;
+    const controller = new AbortController();
+    voiceRequest.current = controller;
+    let receivedPlan = false;
+    try {
+      await runOperation(async (isCurrent) => {
+        setVoiceStage("uploading");
+        if (!clarification) setActiveWorkflow(null);
+        const result = await submitVoiceWorkflow(clip.blob, session.session_id, () => {
+          if (isCurrent()) setVoiceStage("processing");
+        }, controller.signal, clarification);
+        if (!isCurrent()) return;
+        setVoiceTimes({
+          workflowId: result.workflow.workflow_id, recordingMs: clip.recordingMs,
+          uploadMs: result.uploadMs, requestMs: result.requestMs,
+        });
+        setActiveWorkflow((current) => !clarification || (
+          current?.workflow_id === clarification.workflow_id
+          && current.plan_version === clarification.plan_version
+          && current.plan_hash === clarification.plan_hash
+        ) ? result.workflow : current);
+        setVoiceStage(null);
+        receivedPlan = true;
+      }, "Voice planning failed.");
+      return receivedPlan && !controller.signal.aborted;
+    } finally {
+      if (voiceRequest.current === controller) {
+        voiceRequest.current = null;
+        setVoiceStage(null);
+      }
+    }
   }
 
   function handleText(instruction: string) {
@@ -112,9 +148,14 @@ export function App() {
   }
 
   function handleClarify(workflowId: string, text: string) {
+    if (activeWorkflow?.workflow_id !== workflowId) return;
+    const { plan_version: version, plan_hash: hash } = activeWorkflow;
     return runOperation(async (isCurrent) => {
-      const workflow = await clarifyWorkflow(workflowId, text);
-      if (isCurrent()) setActiveWorkflow(workflow);
+      const workflow = await clarifyWorkflow(workflowId, text, version, hash);
+      if (isCurrent()) setActiveWorkflow((current) => (
+        current?.workflow_id === workflowId && current.plan_version === version && current.plan_hash === hash
+          ? workflow : current
+      ));
     }, "Clarification failed.");
   }
 
@@ -134,7 +175,8 @@ export function App() {
       if (!isCurrent()) return;
       approvalAttempt.current = null;
       setActiveWorkflow(null);
-      setBanner({ type: "success", text: `Executed workflow ${result.workflow_id}.` });
+      const timing = result.approval_ms == null ? "" : " Approval processing: " + result.approval_ms + " ms.";
+      setBanner({ type: "success", text: "Executed workflow " + result.workflow_id + "." + timing });
     }, "Execution failed.");
   }
 
@@ -150,6 +192,10 @@ export function App() {
   async function handleReset() {
     if (!session || resetInFlight.current) return;
     resetInFlight.current = true;
+    voiceRequest.current?.abort();
+    voiceRequest.current = null;
+    setVoiceStage(null);
+    setVoiceTimes(null);
     const generation = ++sessionGeneration.current;
     setResetting(true);
     setBusy(false);
@@ -198,13 +244,17 @@ export function App() {
           </div>
         )}
 
-        <VoiceRecorder key={session?.session_id} busy={busy || resetting || !session} onSubmitVoice={handleVoice} onSubmitText={handleText} />
+        {activeWorkflow?.status !== "NEEDS_CLARIFICATION" && (
+          <VoiceRecorder key={session?.session_id} busy={busy || resetting || !session}
+            uploadStage={voiceStage} onSubmitVoice={handleVoice} onSubmitText={handleText} />
+        )}
 
         {activeWorkflow && session && (
           <PlanReviewCard
             key={JSON.stringify([session.session_id, activeWorkflow.workflow_id, activeWorkflow.plan_version, activeWorkflow.plan_hash])}
             sessionId={session.session_id}
             workflow={activeWorkflow}
+            voiceTimes={voiceTimes?.workflowId === activeWorkflow.workflow_id ? voiceTimes : null}
             reference={reference}
             busy={busy || resetting}
             onApprove={handleApprove}
@@ -213,7 +263,16 @@ export function App() {
           />
         )}
 
+        {activeWorkflow?.status === "NEEDS_CLARIFICATION" && (
+          <VoiceRecorder key={activeWorkflow.workflow_id + ":" + activeWorkflow.plan_version}
+            clarification busy={busy || resetting || !session} uploadStage={voiceStage}
+            onSubmitText={(text) => handleClarify(activeWorkflow.workflow_id, text)}
+            onSubmitVoice={(clip) => handleVoice(clip, activeWorkflow)} />
+        )}
+
         <RecordsDashboard
+          refreshing={busy || resetting || !session}
+          onRefresh={() => void runOperation(() => Promise.resolve(), "Could not refresh records.")}
           deliveries={deliveries}
           tasks={tasks}
           notifications={notifications}

@@ -84,6 +84,8 @@ Accepts a spoken audio recording, runs the Google ADK planning agent, and return
   ```
 - **Errors:** `400 INVALID_AUDIO`, `413 PAYLOAD_TOO_LARGE`, `429 SESSION_QUOTA_EXCEEDED`, `502 AGENT_UPSTREAM_ERROR`.
 
+Voice responses preserve the original-language transcript in `transcript`. `detected_languages` is the model's language observation (ISO codes or `und` for unknown). `initial_voice_timing` gives server planning and validation milliseconds. A voice plan with ambiguous or conflicting order, quantity, unit or condition can return `NEEDS_CLARIFICATION`. The reviewed revision and explicit voice acknowledgement are still required for approval.
+
 ### `POST /api/v1/workflows/text`
 Text input uses the same ADK planner as voice. The response retains the original instruction in `raw_instruction` alongside the model-generated `transcript`. Validation uses the original text for explicit order references and delivered quantities. If the reported count conflicts with the proposal, correct the proposal to match or submit an explicit clarification. The system requests clarification for ambiguous order references and quantities.
 - **Request Body:**
@@ -96,6 +98,14 @@ Text input uses the same ADK planner as voice. The response retains the original
 Submits follow-up text while the workflow needs clarification or awaits approval. Clarifications are stored separately and count against the session model-call allowance. The latest clarification with an explicit order replaces the earlier explicit order reference and creates a new plan revision.
 - **Request Body:** `{ "clarification_text": "It was order ORD-1042 for Acme Logistics." }`
 - **Response `200 OK`:** Updated `WorkflowResponse`.
+
+### Voice clarification
+
+POST /api/v1/workflows/{workflow_id}/clarify/voice uses multipart form fields audio, expected_plan_version and expected_plan_hash. It consumes one planning request, sends the reply through the existing Gemini audio pipeline, retains the original report and appends the new transcript to clarifications. Successful replanning creates a fresh revision. Approval requires voice confirmation when a workflow includes a spoken clarification, including a workflow that began as text. For text clarification, clients can send expected_plan_version and expected_plan_hash together to reject a stale revision.
+
+### Slack operator dispatch
+
+POST /api/v1/workflows/{workflow_id}/notifications/{notification_id}/dispatch requires the owning demo session header and X-Slack-Operator-Token. The route is enabled only in live mode on the restricted smoke service. It returns status, attempts, error_code and next_attempt_at for the approved notification. Live Slack notifications are queued at approval. Simulated alerts do not get outbox jobs. See [Slack demo setup and tests](SLACK_DEMO.md).
 
 ### `POST /api/v1/workflows/{workflow_id}/validate`
 

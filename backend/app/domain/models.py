@@ -1,10 +1,11 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.domain.delivery_quantities import reported_delivery_quantity
-from app.domain.order_codes import order_references
+from app.domain.order_codes import order_references, without_order_references
+from app.domain.voice_language import is_regional_report, reported_condition, reported_units
 
 
 class WorkflowStatus(str, Enum):
@@ -136,8 +137,17 @@ class NotificationDraft(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
 
 
+DetectedLanguage = Literal["en", "hi", "mr", "kn", "te", "und"]
+
+
+class PlanningTiming(BaseModel):
+    planning_ms: int = Field(ge=0)
+    validation_ms: int = Field(ge=0)
+
+
 class ProposedActionPlan(BaseModel):
     transcript: str
+    detected_languages: list[DetectedLanguage] = Field(default_factory=list, max_length=6)
     confidence_score: float = Field(ge=0.0, le=1.0)
     clarification_needed: bool = False
     clarification_questions: list[str] = Field(default_factory=list)
@@ -182,6 +192,9 @@ class WorkflowRun(BaseModel):
     status: WorkflowStatus
     input_type: InputType
     transcript: str = ""
+    detected_languages: list[DetectedLanguage] = Field(default_factory=list)
+    initial_voice_timing: PlanningTiming | None = None
+    voice_clarification_received: bool = False
     raw_instruction: str | None = None
     clarifications: list[str] = Field(default_factory=list)
     confidence_score: float = 0.0
@@ -209,14 +222,43 @@ class WorkflowRun(BaseModel):
 
 
     @property
+    def requires_voice_confirmation(self) -> bool:
+        return self.input_type == InputType.VOICE or self.voice_clarification_received
+
+    @property
+    def requires_delivery_evidence(self) -> bool:
+        return self.requires_voice_confirmation or any(
+            is_regional_report(report) for report in (self.raw_instruction or "", *self.clarifications)
+        )
+
+    @property
     def quantity_authority(self) -> tuple[int | None, bool]:
-        if self.input_type != InputType.TEXT:
-            return None, False
         for report in reversed(self.clarifications):
             quantity, ambiguous = reported_delivery_quantity(report, clarification=True)
             if quantity is not None or ambiguous:
                 return quantity, ambiguous
-        return reported_delivery_quantity(self.raw_instruction or "")
+        return reported_delivery_quantity(
+            self.transcript if self.input_type == InputType.VOICE else self.raw_instruction or ""
+        )
+
+
+    @property
+    def described_delivery(self) -> tuple[set[str], str | None]:
+        if not self.requires_delivery_evidence:
+            return set(), None
+        units: set[str] = set()
+        condition: str | None = None
+        original = self.transcript if self.input_type == InputType.VOICE else self.raw_instruction or ""
+        for text in reversed([original, *self.clarifications]):
+            if condition is None:
+                condition = reported_condition(text)
+            if not units:
+                quantity, ambiguous = reported_delivery_quantity(text)
+                if quantity is not None and not ambiguous:
+                    units = reported_units(without_order_references(text), quantity)
+            if units and condition is not None:
+                break
+        return units, condition
 
 
 class DeliveryRecord(BaseModel):
@@ -252,12 +294,39 @@ class NotificationRecord(BaseModel):
     notification_id: str
     workflow_id: str
     recipient_id: str
-    channel: NotificationChannel
+    channel: NotificationChannel | Literal['SLACK']
     severity: NotificationSeverity
     subject: str
     message: str
     status: str = "SENT_SIMULATED"
     created_at: datetime
+
+
+class OutboxStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+class SlackOutboxJob(BaseModel):
+    notification_id: str
+    workflow_id: str
+    message: str
+    status: OutboxStatus = OutboxStatus.PENDING
+    attempts: int = 0
+    claim_id: str | None = None
+    claimed_at: datetime | None = None
+    next_attempt_at: datetime | None = None
+    error_code: str | None = None
+
+
+class SlackDispatchResult(BaseModel):
+    notification_id: str
+    status: OutboxStatus
+    attempts: int
+    next_attempt_at: datetime | None = None
+    error_code: str | None = None
 
 
 class AuditLog(BaseModel):
@@ -282,3 +351,4 @@ class ExecutionResult(BaseModel):
     idempotent_replay: bool = False
     created_records: CreatedRecordsSummary
     executed_at: datetime
+    approval_ms: int | None = None

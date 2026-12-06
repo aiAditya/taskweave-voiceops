@@ -1,3 +1,4 @@
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -104,3 +105,15 @@ def require_session_id(
     if not x_demo_session_id or not x_demo_session_id.strip():
         raise SessionNotFoundError("missing")
     return x_demo_session_id.strip()
+
+
+
+def require_slack_operator(
+    token: str | None = Header(default=None, alias="X-Slack-Operator-Token"),
+) -> None:
+    if not settings.slack_live_enabled:
+        raise DomainError("SLACK_DISABLED", "Live Slack dispatch is unavailable.", 404)
+    secret = settings.slack_operator_token
+    expected = secret.get_secret_value() if secret else ""
+    if len(expected) < 32 or not token or not secrets.compare_digest(token.encode(), expected.encode()):
+        raise DomainError("SLACK_OPERATOR_REQUIRED", "Slack operator authorization is required.", 403)

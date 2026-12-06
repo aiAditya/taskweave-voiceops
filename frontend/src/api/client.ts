@@ -78,13 +78,56 @@ export async function fetchReferenceData(sessionId: string): Promise<ReferenceDa
   return apiFetch<ReferenceData>("/records/reference", {}, sessionId);
 }
 
-export async function submitVoiceWorkflow(audioBlob: Blob): Promise<WorkflowRun> {
+export interface VoiceUploadResult {
+  workflow: WorkflowRun;
+  uploadMs: number | null;
+  requestMs: number;
+}
+
+export function submitVoiceWorkflow(
+  audio: Blob, sessionId: string, onUploaded: () => void, signal: AbortSignal,
+  clarification?: { workflow_id: string; plan_version: number; plan_hash: string },
+): Promise<VoiceUploadResult> {
   const form = new FormData();
-  const ext = audioBlob.type.includes("mp4") ? "mp4" : "webm";
-  form.append("audio", audioBlob, `recording.${ext}`);
-  return apiFetch<WorkflowRun>("/workflows/voice", {
-    method: "POST",
-    body: form,
+  const ext = audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm";
+  form.append("audio", audio, `recording.${ext}`);
+  if (clarification) {
+    form.append("expected_plan_version", String(clarification.plan_version));
+    form.append("expected_plan_hash", clarification.plan_hash);
+  }
+  const route = clarification
+    ? "/workflows/" + encodeURIComponent(clarification.workflow_id) + "/clarify/voice"
+    : "/workflows/voice";
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let uploadMs: number | null = null;
+    const abort = () => xhr.abort();
+    if (signal.aborted) {
+      reject(new DOMException("Audio upload cancelled", "AbortError"));
+      return;
+    }
+    xhr.open("POST", API_BASE + route);
+    xhr.timeout = 120_000;
+    xhr.setRequestHeader("X-Demo-Session-Id", sessionId);
+    xhr.responseType = "json";
+    xhr.upload.onload = () => {
+      uploadMs = Math.round(performance.now() - started);
+      onUploaded();
+    };
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300 || !xhr.response?.workflow_id) {
+        reject(new Error(xhr.response?.error?.message ?? `Voice request failed (${xhr.status}).`));
+        return;
+      }
+      resolve({ workflow: xhr.response as WorkflowRun, uploadMs, requestMs: Math.round(performance.now() - started) });
+    };
+    xhr.onerror = () => reject(new Error("Audio upload failed. Retry the recording preview."));
+    xhr.ontimeout = () => reject(new Error("The audio request timed out. Retry the recording preview."));
+    xhr.onabort = () => reject(new DOMException("Audio upload cancelled", "AbortError"));
+    xhr.onloadend = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
+    const started = performance.now();
+    xhr.send(form);
   });
 }
 
@@ -97,11 +140,13 @@ export async function submitTextWorkflow(instruction: string): Promise<WorkflowR
 
 export async function clarifyWorkflow(
   workflowId: string,
-  clarificationText: string
+  clarificationText: string,
+  version: number,
+  hash: string,
 ): Promise<WorkflowRun> {
   return apiFetch<WorkflowRun>(`/workflows/${workflowId}/clarify`, {
     method: "POST",
-    body: JSON.stringify({ clarification_text: clarificationText }),
+    body: JSON.stringify({ clarification_text: clarificationText, expected_plan_version: version, expected_plan_hash: hash }),
   });
 }
 

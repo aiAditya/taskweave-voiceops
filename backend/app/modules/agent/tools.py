@@ -1,7 +1,8 @@
 import time
+from functools import lru_cache
 from typing import Any, Callable
 
-from app.domain.models import ToolTraceEntry
+from app.domain.models import Customer, DeliveryRecord, Order, TeamMember, ToolTraceEntry
 from app.domain.order_codes import normalize_order_code
 from app.modules.validation.policy import delivery_policy, escalation_recipients
 from app.modules.validation.service import delivered_total
@@ -18,13 +19,30 @@ def build_read_only_tools(
     The LLM never supplies session_id and has zero write/mutation capabilities.
     """
 
+    # Share reference reads only within this ADK run. Final validation reads fresh data.
+    @lru_cache(maxsize=1)
+    def session_orders() -> list[Order]:
+        return repo.list_orders(session_id)
+
+    @lru_cache(maxsize=1)
+    def session_customers() -> list[Customer]:
+        return repo.list_customers(session_id)
+
+    @lru_cache(maxsize=1)
+    def session_members() -> list[TeamMember]:
+        return repo.list_team_members(session_id)
+
+    @lru_cache(maxsize=1)
+    def session_deliveries() -> list[DeliveryRecord]:
+        return repo.list_deliveries(session_id)
+
     def lookup_order(
         order_code: str | None = None,
         customer_name: str | None = None,
     ) -> dict[str, Any]:
         """Look up synthetic orders by order code (e.g. ORD-1042) or customer name."""
         t0 = time.perf_counter()
-        orders = repo.list_orders(session_id)
+        orders = session_orders()
         matches = []
         raw_code = (order_code or "").strip()
         norm_code = normalize_order_code(raw_code) if raw_code else None
@@ -63,7 +81,7 @@ def build_read_only_tools(
         """Search enterprise customers in the current demo session by name or ID."""
         t0 = time.perf_counter()
         q = query.strip().lower()
-        customers = repo.list_customers(session_id)
+        customers = session_customers()
         matches = [
             c.model_dump(mode="json")
             for c in customers
@@ -83,7 +101,7 @@ def build_read_only_tools(
     def list_team_members(role_filter: str | None = None) -> dict[str, Any]:
         """List available staff and managers for task assignment and notifications."""
         t0 = time.perf_counter()
-        members = repo.list_team_members(session_id)
+        members = session_members()
         rf = (role_filter or "").strip().upper()
         filtered = [
             m.model_dump(mode="json")
@@ -106,7 +124,7 @@ def build_read_only_tools(
     ) -> dict[str, Any]:
         """Fetch recent delivery records for an order or customer in the current session."""
         t0 = time.perf_counter()
-        deliveries = repo.list_deliveries(session_id)
+        deliveries = session_deliveries()
         filtered = []
         for d in deliveries:
             if order_id and d.order_id != order_id:
@@ -148,10 +166,10 @@ def build_read_only_tools(
         customer = None
         candidates = []
         if order_id is not None:
-            order = next((o for o in repo.list_orders(session_id) if o.order_id == order_id), None)
+            order = next((o for o in session_orders() if o.order_id == order_id), None)
             if order is not None:
                 customer = next(
-                    (c for c in repo.list_customers(session_id) if c.customer_id == order.customer_id), None
+                    (c for c in session_customers() if c.customer_id == order.customer_id), None
                 )
             if order is None or customer is None or delivered_quantity is None or delivered_quantity < 0:
                 result: dict[str, Any] = {
@@ -161,10 +179,10 @@ def build_read_only_tools(
             else:
                 tier = customer.tier.value
                 discrepancy_quantity = max(
-                    0, order.expected_quantity - delivered_total(order, repo.list_deliveries(session_id))
+                    0, order.expected_quantity - delivered_total(order, session_deliveries())
                     - delivered_quantity,
                 )
-                candidates = escalation_recipients(customer, repo.list_team_members(session_id))
+                candidates = escalation_recipients(customer, session_members())
         if order_id is None or (customer is not None and delivered_quantity is not None and delivered_quantity >= 0):
             policy = delivery_policy(discrepancy_quantity or 0, cond, tier)
             result = {

@@ -1,6 +1,7 @@
 import re
 
 from app.domain.order_codes import without_order_references
+from app.domain.voice_language import ascii_digits, is_regional_report, regional_delivery_quantity
 
 
 _WORD_VALUES = dict(zip(
@@ -11,14 +12,14 @@ _TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split()
 _ONES_PATTERN = "|".join(word for word, value in _WORD_VALUES.items() if 0 < value < 10)
 _TENS_PATTERN = rf"(?:{'|'.join(_TENS)})(?:[ -](?:{_ONES_PATTERN}))?"
 _NUMBER = rf"(?<![\w.])(-?[0-9]+(?:\.[0-9]+)?|{_TENS_PATTERN}|{'|'.join(_WORD_VALUES)})\b"
-_UNITS = r"(?:\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?))?"
+_UNITS = r"(?:\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?|crates?))?"
 _ACTION = r"(?:delivered|accepted|received|arrived|got)"
 _ACTION_IN_CLAUSE = re.compile(rf"\b{_ACTION}\b", re.I)
 _DELIVERED = (
     re.compile(rf"\b{_ACTION}\s+(?:only\s+|all\s+)?{_NUMBER}(?!\s*(?:%|damaged\b|missing\b|expected\b|remaining\b))", re.I),
     re.compile(rf"{_NUMBER}(?:\s+(?:of|out\s+of|/)\s*[0-9]+|\s*/\s*[0-9]+)?{_UNITS}\s+(?:(?:were|was)\s+)?(?:(?:successfully|actually)\s+)?(?:for\s+)?{_ACTION}\b(?!\s+(?:damaged|missing|refused)\b)", re.I),
     re.compile(rf"\b(?:delivered|accepted|received)\s+(?:quantity|qty)\s*[:=]?\s*{_NUMBER}", re.I),
-    re.compile(rf"^\s*(?:correction\s*:\s*)?(?:only\s+)?{_NUMBER}\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?)\s*[.!]?\s*$", re.I),
+    re.compile(rf"^\s*(?:correction\s*:\s*)?(?:only\s+)?{_NUMBER}\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?|crates?)\s*[.!]?\s*$", re.I),
 )
 _BARE_RATIO = re.compile(rf"{_NUMBER}\s*/\s*[0-9]+", re.I)
 _RANGE = re.compile(rf"{_NUMBER}\s*(?:to\b|or\b)\s*{_NUMBER}|\b[0-9]+\s*[-\u2013]\s*[0-9]+", re.I)
@@ -27,11 +28,16 @@ _ROLE = r"(?:expected|damaged|broken|missing|remaining|short|refused|ordered|rej
 _OTHER_ROLE = re.compile(rf"\b{_ROLE}\b", re.I)
 _ROLE_BEFORE_NUMBER = re.compile(rf"\b{_ROLE}\s*[:=]?\s*$", re.I)
 _QUANTIFIED_OTHER_ROLE = re.compile(rf"\b{_ROLE}\s*[:=]?\s*{_NUMBER}|{_NUMBER}{_UNITS}\s+{_ROLE}\b", re.I)
-_NUMBER_WITH_UNIT = re.compile(rf"{_NUMBER}\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?)\b", re.I)
+_NUMBER_WITH_UNIT = re.compile(rf"{_NUMBER}\s+(?:thermal\s+)?(?:pallets?|containers?|boxes|box|units?|packages?|items?|crates?)\b", re.I)
 
 
 def reported_delivery_quantity(text: str, *, clarification: bool = False) -> tuple[int | None, bool]:
-    text = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", without_order_references(text))
+    regional = is_regional_report(text)
+    text = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", without_order_references(ascii_digits(text)))
+    if regional:
+        count, ambiguous = regional_delivery_quantity(text)
+        if count is not None or ambiguous:
+            return count, ambiguous
     quantities: set[int] = set()
     for clause in re.split(r"[,;!?]|(?<!\d)\.|\.(?!\d)|\n", text):
         matches = [

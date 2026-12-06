@@ -28,7 +28,7 @@ Debounce checks on the serialized editable draft, abort superseded calls, and on
 
 ## 7. Dependencies and sequencing
 
-Implement backend policy resolution before wiring the read-only validation endpoint, then integrate the existing review card. Use the existing React, Fetch, FastAPI, Firestore, ADK and Gemini stack. Phase 3 and later depend on explicit approval and have no implementation in this branch scope.
+Implement backend policy resolution before wiring the read-only validation endpoint, then integrate the existing review card. Use the existing React, Fetch, FastAPI, Firestore, ADK and Gemini stack. Phases 3 and 4 were authorized after the local Phase 1 and 2 checkpoint. Phase 5 and later remain separate.
 
 ## 8. Security implications
 
@@ -58,3 +58,12 @@ Keep production traffic unchanged during development. After authorized smoke ver
 | 6. Performance | Report measured cold and warm before/after timings. Preserve isolation and execution guarantees. |
 | 7. UI/UX | Preserve the dark theme and verify keyboard operation, mobile layout, progress and actionable error states. |
 | 8. Analytics | Derive session-scoped metrics from committed records with explicit denominators, compatible units and simulated-data labels. |
+
+
+## 13. Phase 3 and 4 implementation
+
+Gemini handles native audio through the existing ADK pipeline. It returns the verbatim transcript and a language observation, alongside English business drafts. Deterministic transcript checks handle Unicode digits and a bounded vocabulary of regional counts and spoken order IDs. When explicit recognition cannot be grounded, or a recognized order, count, unit or condition conflicts with the draft, the workflow requests clarification. The original audio transcript stays visible after text clarification. The final approval transaction rechecks recognized evidence, policy, revision and explicit voice confirmation.
+
+MediaRecorder collects a local clip. Web Audio supplies a waveform and an adaptive energy gate. Silence only stops the recording after sustained speech has been detected. The browser presents a preview and waits for Analyze recording. If monitoring is unavailable, manual stop and preview still work. The nominal cap remains 60 seconds with 5 MB maximum upload size. A recording that overruns 60 seconds because a browser throttles timers is discarded.
+
+The browser measures recording and upload duration, plus elapsed time from sending audio to receiving the plan response. The backend measures planning and deterministic validation separately; validation includes session reference reads. These timings are observations per request. They are not benchmark or language verification results. See [voice evaluation](VOICE_EVALUATION.md) for the manual audio cases.

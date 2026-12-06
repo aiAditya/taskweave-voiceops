@@ -15,6 +15,7 @@ import {
 interface Props {
   sessionId: string;
   workflow: WorkflowRun;
+  voiceTimes: { recordingMs: number; uploadMs: number | null; requestMs: number } | null;
   reference: ReferenceData | null;
   busy: boolean;
   onApprove: (workflowId: string, editedPlan: ProposedActionPlan, voiceReviewConfirmed: boolean) => void;
@@ -25,6 +26,7 @@ interface Props {
 export function PlanReviewCard({
   sessionId,
   workflow,
+  voiceTimes,
   reference,
   busy,
   onApprove,
@@ -80,6 +82,45 @@ export function PlanReviewCard({
 
   const members = reference?.team_members ?? [];
 
+  const languageNames = { en: "English", hi: "Hindi", mr: "Marathi", kn: "Kannada", te: "Telugu", und: "Unknown" };
+  const languages = workflow.detected_languages ?? [];
+  const detected = languages.length === 2 && languages.includes("en") && languages.includes("hi")
+    ? "Hindi + English (Hinglish)"
+    : languages.map((language) => languageNames[language]).join(" + ");
+  const orderUnit = reference?.orders.find((order) => order.order_id === plan?.delivery_record?.order_id)?.unit;
+  const voiceDetails = (workflow.input_type === "VOICE" || workflow.voice_clarification_received) && (
+    <div className="mt-2 text-xs text-slate-300">
+      <p>Model-detected language: {detected || "Unknown"}</p>
+      {(voiceTimes || workflow.initial_voice_timing) && (
+        <details className="mt-1">
+          <summary className="cursor-pointer">Initial voice timing</summary>
+          <dl className="mt-1 grid grid-cols-1 gap-x-2 gap-y-1 sm:grid-cols-2">
+            {voiceTimes && <>
+              <div><dt className="inline">Recording: </dt><dd className="inline">{voiceTimes.recordingMs} ms</dd></div>
+              <div><dt className="inline">Audio upload: </dt><dd className="inline">{voiceTimes.uploadMs === null ? "Unavailable" : `${voiceTimes.uploadMs} ms`}</dd></div>
+              <div><dt className="inline">Total, send to plan response: </dt><dd className="inline">{voiceTimes.requestMs} ms</dd></div>
+            </>}
+            {workflow.initial_voice_timing && <>
+              <div><dt className="inline">Agent planning: </dt><dd className="inline">{workflow.initial_voice_timing.planning_ms} ms</dd></div>
+              <div><dt className="inline">Deterministic validation: </dt><dd className="inline">{workflow.initial_voice_timing.validation_ms} ms</dd></div>
+            </>}
+          </dl>
+        </details>
+      )}
+    </div>
+  );
+
+  const clarificationHistory = workflow.clarifications.length > 0 && (
+    <details className="mt-2 text-xs text-slate-300" open={workflow.clarifications.length === 1}>
+      <summary className="cursor-pointer">Operator clarifications</summary>
+      <ol className="mt-1 list-decimal space-y-1 pl-5">
+        {workflow.clarifications.map((reply, index) => (
+          <li key={index}>{reply || "Audio could not be transcribed"}</li>
+        ))}
+      </ol>
+    </details>
+  );
+
   if (workflow.status === "NEEDS_CLARIFICATION") {
     return (
       <section className="rounded-2xl border border-amber-500/40 bg-amber-950/20 p-5 shadow-xl">
@@ -90,43 +131,19 @@ export function PlanReviewCard({
               Clarification Needed Before Planning
             </h3>
             <p className="mt-1 text-xs text-slate-300">
-              Transcript: <span className="italic">"{workflow.transcript}"</span>
+              {workflow.input_type === "VOICE" ? "Original transcript" : "Transcript"}: <span className="italic">"{workflow.transcript}"</span>
             </p>
+            {voiceDetails}
+            {clarificationHistory}
             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-amber-100">
               {workflow.clarification_questions.map((q, i) => (
                 <li key={i}>{q}</li>
               ))}
             </ul>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (clarifyText.trim()) onClarify(workflow.workflow_id, clarifyText.trim());
-              }}
-              className="mt-4 flex gap-2"
-            >
-              <input
-                type="text"
-                value={clarifyText}
-                onChange={(e) => setClarifyText(e.target.value)}
-                placeholder="Provide missing order code, customer, or quantity..."
-                className="flex-1 rounded-xl border border-amber-500/30 bg-slate-950/70 px-3.5 py-2 text-sm text-white focus:border-amber-400 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={busy || !clarifyText.trim()}
-                className="rounded-xl bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-              >
-                Submit Clarification
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onReject(workflow.workflow_id)}
-                className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700"
-              >
-                Cancel
-              </button>
-            </form>
+            <button type="button" disabled={busy} onClick={() => onReject(workflow.workflow_id)}
+              className="mt-3 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-50">
+              Reject plan
+            </button>
           </div>
         </div>
       </section>
@@ -147,7 +164,7 @@ export function PlanReviewCard({
   const warnings = liveResult?.validation_result.warnings ?? [];
   const policyAdditions = workflow.validation_result?.policy_additions ?? [];
   const impact = liveResult?.normalized_plan.delivery_record;
-  const isVoice = workflow.input_type === "VOICE";
+  const isVoice = workflow.input_type === "VOICE" || workflow.voice_clarification_received;
   const voiceReviewConfirmed = isVoice && confirmedRevision === reviewRevision;
   const canApprove = liveResult?.validation_result.valid === true
     && getStoredSessionId() === sessionId
@@ -186,8 +203,10 @@ export function PlanReviewCard({
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-300">
-            Transcript: <span className="italic text-slate-200">"{workflow.transcript}"</span>
+            {workflow.input_type === "VOICE" ? "Original transcript" : "Transcript"}: <span className="italic text-slate-200">"{workflow.transcript}"</span>
           </p>
+          {voiceDetails}
+          {clarificationHistory}
         </div>
 
         <button
@@ -203,11 +222,7 @@ export function PlanReviewCard({
       {workflow.raw_instruction && workflow.raw_instruction !== workflow.transcript && (
         <p className="mt-3 text-xs text-slate-300">Original instruction ? {workflow.raw_instruction}</p>
       )}
-      {workflow.clarifications.length > 0 && (
-        <p className="mt-2 text-xs text-slate-300">
-          Latest clarification ? {workflow.clarifications[workflow.clarifications.length - 1]}
-        </p>
-      )}
+
 
       {showTrace && (
         <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
@@ -292,7 +307,7 @@ export function PlanReviewCard({
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <label className="block">
-                  <span className="text-slate-400">Delivered Qty</span>
+                  <span className="text-slate-400">Delivered quantity {orderUnit ? `(${orderUnit})` : ""}</span>
                   <input
                     type="number"
                     min={0}
@@ -462,7 +477,7 @@ export function PlanReviewCard({
                 >
                   <option value="IN_APP_ALERT">IN_APP_ALERT</option>
                   <option value="EMAIL_SIMULATED">EMAIL_SIMULATED</option>
-                  <option value="SLACK_SIMULATED">SLACK_SIMULATED</option>
+                  <option value="SLACK_SIMULATED">Slack (demo delivery policy)</option>
                 </select>
                 <input
                   type="text"

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -8,8 +8,9 @@ from app.dependencies import (
     rate_limit_plan_validation,
     rate_limit_planning,
     require_session_id,
+    require_slack_operator,
 )
-from app.domain.models import ExecutionResult, ProposedActionPlan, ValidationResult, WorkflowRun
+from app.domain.models import ExecutionResult, ProposedActionPlan, SlackDispatchResult, ValidationResult, WorkflowRun
 from app.modules.execution.service import ExecutionService
 from app.modules.workflow.service import WorkflowService
 
@@ -22,6 +23,8 @@ class TextWorkflowRequest(BaseModel):
 
 class ClarifyWorkflowRequest(BaseModel):
     clarification_text: str = Field(min_length=1, max_length=2000)
+    expected_plan_version: int | None = Field(default=None, ge=1)
+    expected_plan_hash: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class ReviewedRevision(BaseModel):
@@ -97,6 +100,27 @@ async def clarify_workflow(
         session_id=session_id,
         workflow_id=workflow_id,
         clarification_text=payload.clarification_text,
+        expected_plan_version=payload.expected_plan_version,
+        expected_plan_hash=payload.expected_plan_hash,
+    )
+
+
+@router.post(
+    "/{workflow_id}/clarify/voice",
+    response_model=WorkflowRun,
+    dependencies=[Depends(rate_limit_planning)],
+)
+async def clarify_workflow_with_voice(
+    workflow_id: str,
+    audio: UploadFile = File(...),
+    expected_plan_version: int = Form(ge=1),
+    expected_plan_hash: str = Form(min_length=1, max_length=64),
+    session_id: str = Depends(require_session_id),
+    service: WorkflowService = Depends(get_workflow_service),
+) -> WorkflowRun:
+    audio_bytes = await audio.read(settings.max_audio_bytes + 1)
+    return await service.clarify_with_voice(
+        session_id, workflow_id, audio_bytes, audio.content_type, expected_plan_version, expected_plan_hash
     )
 
 
@@ -133,6 +157,20 @@ def approve_workflow(
         expected_plan_hash=payload.expected_plan_hash,
         voice_review_confirmed=payload.voice_review_confirmed,
     )
+
+
+@router.post(
+    "/{workflow_id}/notifications/{notification_id}/dispatch",
+    response_model=SlackDispatchResult,
+    dependencies=[Depends(require_slack_operator)],
+)
+def dispatch_slack_notification(
+    workflow_id: str,
+    notification_id: str,
+    session_id: str = Depends(require_session_id),
+    service: ExecutionService = Depends(get_execution_service),
+) -> SlackDispatchResult:
+    return service.dispatch_slack(session_id, workflow_id, notification_id)
 
 
 @router.post("/{workflow_id}/reject")
