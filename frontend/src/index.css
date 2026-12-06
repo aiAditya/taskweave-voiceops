@@ -1,3 +1,72 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  body { background: #080c1a; }
+  :focus-visible { outline: 2px solid #a5b4fc; outline-offset: 3px; }
+}
+
+@layer components {
+  .console-shell { background: radial-gradient(ellipse at 85% 0%, #181a3a 0%, transparent 46%), #080c1a; }
+  .console-nav { background: rgba(10, 15, 32, .88); }
+  .panel { @apply rounded-2xl border border-slate-800/90 bg-slate-900/75 shadow-sm; }
+  .voice-panel { background: linear-gradient(145deg, #1a2143, #11172a 65%, #211630); }
+  .mic-control { box-shadow: 0 0 24px rgba(99, 102, 241, .3); }
+  .nav-link { @apply flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white lg:w-full; }
+  .nav-current { @apply bg-indigo-500/20 text-indigo-100 ring-1 ring-inset ring-indigo-400/25; }
+  .console-input { @apply min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100; }
+  .primary-action { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50; }
+  .secondary-action { @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50; }
+}
+
+@media (min-width: 1024px) {
+  .console-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+  .console-nav { position: sticky; top: 0; height: 100vh; align-self: start; }
+}
+
+.plan-review { container-type: inline-size; overflow-wrap: anywhere; }
+.plan-fields, .review-fields, .review-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.plan-fields > *, .review-fields > *, .review-metrics > * { min-width: 0; }
+.review-delivery { grid-column: 1 / -1; }
+.review-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan-fields input, .plan-fields select, .plan-fields textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+}
+.plan-fields textarea { resize: vertical; }
+.review-delete {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 16px;
+}
+.review-actions button, .primary-action, .secondary-action { min-height: 40px; }
+.console-input { max-width: 100%; }
+.panel { min-width: 0; overflow-wrap: anywhere; }
+
+@container (min-width: 460px) {
+  .review-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .review-delivery .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 720px) {
+  .plan-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 1000px) {
+  .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

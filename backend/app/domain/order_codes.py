@@ -1,5 +1,7 @@
 import re
 
+from app.domain.voice_language import ascii_digits, canonical_order_text
+
 
 _ORDER_PREFIX = r"\b(?:ord(?:\s*[-_:#]\s*|\s+|(?=\d))|order\b(?:\s+(?:number|id)\b[\s:#_-]*|\s*[:#]+\s*|\s+(?=\d)))"
 _ORDER_REFERENCE = _ORDER_PREFIX + r"([A-Z0-9][A-Z0-9_-]*)?"
@@ -16,7 +18,7 @@ _SUPERSEDED_ORDER_RE = re.compile(
 def normalize_order_code(raw: str | None) -> str | None:
     if not raw:
         return None
-    bare = _BARE_DIGITS_RE.fullmatch(raw)
+    bare = _BARE_DIGITS_RE.fullmatch(ascii_digits(raw))
     if bare:
         return f"ORD-{bare.group(1)}"
     codes, malformed = order_references(raw)
@@ -24,10 +26,10 @@ def normalize_order_code(raw: str | None) -> str | None:
 
 
 def order_references(text: str, *, clarification: bool = False) -> tuple[list[str], bool]:
+    text, malformed = canonical_order_text(text)
     if clarification:
         text = _SUPERSEDED_ORDER_RE.sub(" ", text)
     codes: list[str] = []
-    malformed = False
     for match in _ORDER_TEXT_RE.finditer(text):
         value = re.sub(r"^ord[-_]?", "", match.group(1) or "", flags=re.IGNORECASE)
         if not _ORDER_NUMBER_RE.fullmatch(value) or re.match(r"\.[0-9]", text[match.end():]):
@@ -45,4 +47,4 @@ def extract_order_codes_from_text(text: str) -> list[str]:
 
 
 def without_order_references(text: str) -> str:
-    return _ORDER_TEXT_RE.sub(" ", text)
+    return _ORDER_TEXT_RE.sub(" ", canonical_order_text(text)[0])

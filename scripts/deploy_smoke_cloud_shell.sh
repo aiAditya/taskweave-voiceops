@@ -6,6 +6,20 @@ REGION="${REGION:-asia-south1}"
 AR_REPO="${AR_REPO:-taskweave}"
 SERVICE="taskweave-voiceops-smoke"
 RUNTIME_SA="${RUNTIME_SA:-taskweave-runtime@${PROJECT_ID}.iam.gserviceaccount.com}"
+SLACK_MODE="${SLACK_MODE:-simulated}"
+slack_flags=()
+case "$SLACK_MODE" in
+  simulated) ;;
+  live)
+    if ! [[ "${SLACK_WEBHOOK_VERSION:-}" =~ ^[1-9][0-9]*$ &&
+            "${SLACK_OPERATOR_VERSION:-}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "Live Slack requires explicit numeric SLACK_WEBHOOK_VERSION and SLACK_OPERATOR_VERSION." >&2
+      exit 1
+    fi
+    slack_flags=(--update-secrets="SLACK_WEBHOOK_URL=taskweave-slack-webhook:${SLACK_WEBHOOK_VERSION},SLACK_OPERATOR_TOKEN=taskweave-slack-operator:${SLACK_OPERATOR_VERSION}")
+    ;;
+  *) echo "SLACK_MODE must be simulated or live." >&2; exit 1 ;;
+esac
 
 cd "$(git rev-parse --show-toplevel)"
 working_tree="$(git status --porcelain --untracked-files=all)"
@@ -94,7 +108,8 @@ gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --invoker-iam-check --no-allow-unauthenticated \
   --min=0 --min-instances=0 --max=1 \
   --memory=1Gi --cpu=1 --concurrency=20 --timeout=90 \
-  --set-env-vars="ENVIRONMENT=production,STORAGE_BACKEND=firestore,GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,GEMINI_MODEL=gemini-3.5-flash-lite"
+  "${slack_flags[@]}" \
+  --set-env-vars="ENVIRONMENT=production,STORAGE_BACKEND=firestore,GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=global,GEMINI_MODEL=gemini-3.5-flash-lite,SLACK_MODE=${SLACK_MODE}"
 
 check_ancestry
 check_service

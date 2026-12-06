@@ -1,4 +1,7 @@
+import os
 from typing import Literal
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,12 +29,22 @@ class Settings(BaseSettings):
     storage_backend: Literal["firestore", "memory"] = "firestore"
     firestore_database: str = "(default)"
 
+    # Slack live delivery is restricted to the IAM-protected smoke service.
+    slack_mode: Literal["simulated", "live"] = "simulated"
+    slack_webhook_url: SecretStr | None = None
+    slack_operator_token: SecretStr | None = None
+
+    @property
+    def slack_live_enabled(self) -> bool:
+        return self.slack_mode == "live" and os.getenv("K_SERVICE") == "taskweave-voiceops-smoke"
+
     # Limits & Guardrails
     max_audio_bytes: int = 5 * 1024 * 1024  # 5 MB
     max_workflows_per_session: int = 25
     session_ttl_hours: int = 24
     rate_limit_sessions_per_minute: int = 10
     rate_limit_plans_per_minute: int = 30
+    rate_limit_validations_per_minute: int = 120
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 

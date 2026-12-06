@@ -26,6 +26,7 @@ from app.domain.models import (
     FollowUpTask,
     NotificationRecord,
     Order,
+    SlackOutboxJob,
     TeamMember,
     WorkflowRun,
 )
@@ -47,6 +48,7 @@ class ExecutionWrite:
     notifications: list[NotificationRecord]
     audit_log: AuditLog
     result: ExecutionResult
+    slack_jobs: list[SlackOutboxJob]
 
 
 class ApprovalReceipt(ExecutionResult):
@@ -69,6 +71,16 @@ def _replay(
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _notification_delivery_fields(job: SlackOutboxJob) -> dict[str, Any]:
+    return {
+        "status": job.status.value,
+        "dispatch_attempts": job.attempts,
+        "delivery_updated_at": _utc_now().isoformat(),
+        "next_attempt_at": job.next_attempt_at.isoformat() if job.next_attempt_at else None,
+        "sending_since": job.claimed_at.isoformat() if job.claim_id and job.claimed_at else None,
+    }
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -113,6 +125,11 @@ class SessionRepository(Protocol):
     def list_notifications(self, session_id: str) -> list[NotificationRecord]: ...
 
     def list_audit_logs(self, session_id: str) -> list[AuditLog]: ...
+
+    def update_slack_job(
+        self, session_id: str, workflow_id: str, notification_id: str,
+        change: Callable[[SlackOutboxJob], SlackOutboxJob],
+    ) -> SlackOutboxJob: ...
 
     def update_workflow(
         self, session_id: str, workflow_id: str, change: Callable[[WorkflowRun], WorkflowRun],
@@ -164,6 +181,7 @@ class InMemorySessionRepository:
                 "delivery_records": {},
                 "follow_up_tasks": {},
                 "notifications": {},
+                "notification_outbox": {},
                 "audit_logs": {},
                 "idempotency_keys": {},
             }
@@ -257,6 +275,24 @@ class InMemorySessionRepository:
                 reverse=True,
             )
 
+    def update_slack_job(
+        self, session_id: str, workflow_id: str, notification_id: str,
+        change: Callable[[SlackOutboxJob], SlackOutboxJob],
+    ) -> SlackOutboxJob:
+        with self._lock:
+            store = self._get_store(session_id)
+            job = store["notification_outbox"].get(notification_id)
+            if job is None or job.workflow_id != workflow_id:
+                raise DomainError("SLACK_JOB_NOT_FOUND", "Slack notification was not found.", 404)
+            updated = change(copy.deepcopy(job))
+            if updated != job:
+                store["notification_outbox"][notification_id] = copy.deepcopy(updated)
+                notification = store["notifications"][notification_id]
+                store["notifications"][notification_id] = NotificationRecord.model_validate(
+                    notification.model_dump() | _notification_delivery_fields(updated)
+                )
+            return updated
+
     def update_workflow(
         self, session_id: str, workflow_id: str, change: Callable[[WorkflowRun], WorkflowRun],
         *, count_invocation: bool = False,
@@ -297,6 +333,8 @@ class InMemorySessionRepository:
                 store["follow_up_tasks"][task.task_id] = copy.deepcopy(task)
             for notification in write.notifications:
                 store["notifications"][notification.notification_id] = copy.deepcopy(notification)
+            for job in write.slack_jobs:
+                store["notification_outbox"][job.notification_id] = copy.deepcopy(job)
             store["audit_logs"][write.audit_log.audit_id] = copy.deepcopy(write.audit_log)
             store["idempotency_keys"][idempotency_key] = ApprovalReceipt(
                 **write.result.model_dump(), request_hash=request_hash
@@ -465,6 +503,30 @@ class FirestoreSessionRepository:
             raise SessionNotFoundError(session_id)
         return session
 
+    def update_slack_job(
+        self, session_id: str, workflow_id: str, notification_id: str,
+        change: Callable[[SlackOutboxJob], SlackOutboxJob],
+    ) -> SlackOutboxJob:
+        ref = self._session_ref(session_id)
+        job_ref = ref.collection("notification_outbox").document(notification_id)
+
+        @firestore.transactional
+        def update(txn: firestore.Transaction) -> SlackOutboxJob:
+            self._transaction_session(ref, session_id, txn)
+            snapshot = job_ref.get(transaction=txn)
+            if not snapshot.exists:
+                raise DomainError("SLACK_JOB_NOT_FOUND", "Slack notification was not found.", 404)
+            job = SlackOutboxJob.model_validate(snapshot.to_dict())
+            if job.workflow_id != workflow_id:
+                raise DomainError("SLACK_JOB_NOT_FOUND", "Slack notification was not found.", 404)
+            updated = change(job)
+            if updated != job:
+                txn.set(job_ref, updated.model_dump(mode="json"))
+                txn.update(ref.collection("notifications").document(notification_id), _notification_delivery_fields(updated))
+            return updated
+
+        return update(self._client.transaction())
+
     def update_workflow(
         self, session_id: str, workflow_id: str, change: Callable[[WorkflowRun], WorkflowRun],
         *, count_invocation: bool = False,
@@ -532,6 +594,9 @@ class FirestoreSessionRepository:
             for notification in write.notifications:
                 txn.set(ref.collection("notifications").document(notification.notification_id),
                         notification.model_dump(mode="json"))
+            for job in write.slack_jobs:
+                txn.create(ref.collection("notification_outbox").document(job.notification_id),
+                           job.model_dump(mode="json"))
             txn.set(ref.collection("audit_logs").document(write.audit_log.audit_id),
                     write.audit_log.model_dump(mode="json"))
             receipt_data = ApprovalReceipt(**write.result.model_dump(), request_hash=request_hash)

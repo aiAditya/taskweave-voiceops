@@ -126,20 +126,10 @@ Fetches recent delivery records for an order or customer to prevent duplicate re
   ```
 
 ### 3.5 `check_delivery_policy`
-Evaluates deterministic company SOPs (e.g., when a manager escalation or replacement task is required).
-- **Inputs:**
-  - `discrepancy_quantity: int`
-  - `condition: str` — `"GOOD" | "DAMAGED" | "PARTIAL" | "REFUSED"`
-  - `customer_tier: str` — `"ENTERPRISE" | "STANDARD"`
-- **Output:**
-  ```json
-  {
-    "requires_manager_escalation": true,
-    "recommended_severity": "HIGH",
-    "recommended_follow_ups": ["Create replacement/credit review task within 4h SLA"],
-    "policy_code": "SOP-SHORTAGE-ENT-01"
-  }
-  ```
+
+Before composing a delivery plan, supply the grounded `order_id`, reported `delivered_quantity`, and proposed `condition`. The read-only tool resolves the tier and cumulative shortage from the session's customer, order and deliveries. It returns the policy code, severity, suggested follow-ups and eligible escalation recipients. The older discrepancy-and-tier inputs produce generic guidance with no grounded recipient list.
+
+Task assignees come from team lookup. An existing account manager or a Manager can satisfy mandatory escalation. A separately requested recipient remains in the draft. The planning service can propose an additional mandatory alert when an otherwise-valid draft lacks escalation and it can safely identify the account manager or a sole eligible manager. The reviewer sees the addition. If there is no safe default, the workflow asks for clarification.
 
 ---
 

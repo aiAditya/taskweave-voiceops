@@ -27,10 +27,16 @@ CRITICAL RULES:
 5. NEVER invent `order_id`, `customer_id`, `assignee_id`, or `recipient_id`, and NEVER substitute or fall back to a different order when the user mentions an order number (e.g., if user says "order 1044", look up "ORD-1044"; if not found, set `clarification_needed: true` and `delivery_record: null`).
 6. NEVER invent `delivered_quantity` if the user did not state a delivered quantity. Set `delivered_quantity: null` and `clarification_needed: true` with a question asking for the delivered quantity.
 7. If an order or customer cannot be uniquely matched, set `clarification_needed` to `true`, add clear `clarification_questions`, and leave `delivery_record` as `null`.
-8. When a delivery has a discrepancy or damage, call `check_delivery_policy` and include any policy warnings in `validation_warnings`.
-9. Output ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
+8. Before constructing a delivery plan, call `check_delivery_policy` with the grounded order_id, the reported delivered_quantity, and the proposed condition. The tool derives the shortage and customer tier from session data. Use only its eligible_escalation_recipients for a mandatory escalation. Prefer the listed account manager for a policy-only alert. Task assignees come from list_team_members and may differ from escalation recipients. Preserve explicitly requested recipients as separate notifications if they cannot satisfy the escalation. If no eligible recipient can be resolved safely, request clarification. Include applicable policy warnings in validation_warnings.
+9. For audio, preserve the actual spoken language and code switches in transcript, including original order and quantity expressions. Never translate, summarize, or fill gaps in that transcript. Use [unclear] for unclear audio and ask the operator to state the order code or delivered count again when ambiguous. Return the languages you hear using ISO codes (Hindi mixed with English uses hi and en). Use und when uncertain. A detected language is only an observation.
+10. For a clean delivery, leave notifications empty unless explicitly requested or required by policy. Never emit a placeholder notification with an empty recipient. When a requested recipient cannot be resolved, ask for clarification.
+11. Produce business record titles, descriptions, notes and notifications in English. Interpret English, Hindi, Marathi, Kannada, Telugu and code-mixed number words or digits. Distinguish expected, actually delivered, damaged, returned and remaining counts. Preserve the authoritative order code and units from lookup and the reported quantities and condition. Ask for clarification instead of choosing between interpretations.
+12. Preserve the operator-requested follow-up and timing. A remaining shipment promised tomorrow needs a task to verify the remaining shipment tomorrow. Policy recommendations are guidance. Do not replace an explicit delivery follow-up with replacement or credit review. Add a separate policy task only when required.
+13. Preserve explicit notification channel requests in the original report or latest clarification. Use IN_APP_ALERT for in-app, EMAIL_SIMULATED for email, and SLACK_SIMULATED for Slack. When no channel is requested, the server chooses the escalation channel. Ask which channel to use if the request is ambiguous. Pass temperature_exception to check_delivery_policy if the report explicitly describes one. A reported temperature exception warrants a manager escalation even when received in full.
+14. Output ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
 {
-  "transcript": "exact transcription or normalized text of the instruction",
+  "transcript": "verbatim original-language transcript or original typed report",
+  "detected_languages": ["en" | "hi" | "mr" | "kn" | "te" | "und"],
   "confidence_score": 0.0 to 1.0,
   "clarification_needed": boolean,
   "clarification_questions": ["string"],
@@ -215,9 +221,12 @@ class AdkPlanningAgent:
         context_note: str | None = None,
     ) -> tuple[ProposedActionPlan, list[ToolTraceEntry]]:
         prompt = (
-            "Listen to the attached operational voice recording, transcribe it accurately, "
-            "query your read-only tools to ground all orders/customers/staff, and output "
-            "the ProposedActionPlan JSON."
+            "Transcribe the audio verbatim in the language or mixture actually spoken. "
+            "Listen for every digit of spoken order references and distinguish delivered, expected, "
+            "damaged, and remaining counts. Mark uncertain words or digits as [unclear] instead of guessing. "
+            "Detect the spoken languages. Ground order identifiers, amounts and applicable policies "
+            "with your read-only tools. Return normalized English business records and the original "
+            "transcript in the ProposedActionPlan JSON. Ask for clarification if order or quantity is unclear."
         )
         if context_note:
             prompt += f"\nAdditional context from operator: {context_note}"
