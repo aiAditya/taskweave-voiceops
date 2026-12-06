@@ -73,6 +73,16 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _notification_delivery_fields(job: SlackOutboxJob) -> dict[str, Any]:
+    return {
+        "status": job.status.value,
+        "dispatch_attempts": job.attempts,
+        "delivery_updated_at": _utc_now().isoformat(),
+        "next_attempt_at": job.next_attempt_at.isoformat() if job.next_attempt_at else None,
+        "sending_since": job.claimed_at.isoformat() if job.claim_id and job.claimed_at else None,
+    }
+
+
 def _validate_session_id(session_id: str) -> str:
     try:
         parsed = uuid.UUID(session_id)
@@ -278,7 +288,9 @@ class InMemorySessionRepository:
             if updated != job:
                 store["notification_outbox"][notification_id] = copy.deepcopy(updated)
                 notification = store["notifications"][notification_id]
-                notification.status = updated.status.value
+                store["notifications"][notification_id] = NotificationRecord.model_validate(
+                    notification.model_dump() | _notification_delivery_fields(updated)
+                )
             return updated
 
     def update_workflow(
@@ -510,7 +522,7 @@ class FirestoreSessionRepository:
             updated = change(job)
             if updated != job:
                 txn.set(job_ref, updated.model_dump(mode="json"))
-                txn.update(ref.collection("notifications").document(notification_id), {"status": updated.status.value})
+                txn.update(ref.collection("notifications").document(notification_id), _notification_delivery_fields(updated))
             return updated
 
         return update(self._client.transaction())

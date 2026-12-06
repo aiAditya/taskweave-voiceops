@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, Trash2, Wrench, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getStoredSessionId, validateWorkflowPlan } from "../api/client";
+import { AudioPreview } from "./VoiceRecorder";
 import {
   DeliveryCondition,
   NotificationChannel,
@@ -15,6 +16,7 @@ import {
 interface Props {
   sessionId: string;
   workflow: WorkflowRun;
+  audioPreview: Blob | null;
   voiceTimes: { recordingMs: number; uploadMs: number | null; requestMs: number } | null;
   reference: ReferenceData | null;
   busy: boolean;
@@ -26,6 +28,7 @@ interface Props {
 export function PlanReviewCard({
   sessionId,
   workflow,
+  audioPreview,
   voiceTimes,
   reference,
   busy,
@@ -91,6 +94,10 @@ export function PlanReviewCard({
   const voiceDetails = (workflow.input_type === "VOICE" || workflow.voice_clarification_received) && (
     <div className="mt-2 text-xs text-slate-300">
       <p>Model-detected language: {detected || "Unknown"}</p>
+      {audioPreview && <details className="mt-2">
+        <summary className="cursor-pointer">Play last analyzed recording</summary>
+        <AudioPreview blob={audioPreview} />
+      </details>}
       {(voiceTimes || workflow.initial_voice_timing) && (
         <details className="mt-1">
           <summary className="cursor-pointer">Initial voice timing</summary>
@@ -192,7 +199,7 @@ export function PlanReviewCard({
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold text-white">
-              2. Human-in-the-Loop Plan Review
+              Review proposed workflow
             </h2>
             <span className="text-xs text-slate-300" role="status" aria-live="polite">
               {legacyTextPlan ? "Original instruction required"
@@ -266,6 +273,18 @@ export function PlanReviewCard({
             {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
           </ul>
         </div>
+      )}
+
+      {plan.delivery_record && (
+        <section aria-label="Delivery summary" className="mt-4 rounded-xl border border-indigo-400/20 bg-indigo-400/5 p-4">
+          <h3 className="font-semibold text-indigo-100">{plan.delivery_record.order_code} · {plan.delivery_record.customer_name}</h3>
+          <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            <div><dt className="text-xs text-slate-400">Expected</dt><dd>{impact?.expected_quantity ?? plan.delivery_record.expected_quantity} {orderUnit}</dd></div>
+            <div><dt className="text-xs text-slate-400">Delivered</dt><dd>{plan.delivery_record.delivered_quantity ?? "Unspecified"} {orderUnit}</dd></div>
+            <div><dt className="text-xs text-slate-400">Shortage</dt><dd>{impact?.discrepancy_quantity ?? "Pending check"}</dd></div>
+            <div><dt className="text-xs text-slate-400">Condition</dt><dd>{plan.delivery_record.condition}</dd></div>
+          </dl>
+        </section>
       )}
 
       <fieldset disabled={busy} className="mt-5 grid min-w-0 gap-4 lg:grid-cols-3">

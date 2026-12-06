@@ -1,13 +1,5 @@
-import { RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
-import { DemoSession } from "../types/workflow";
-
-interface Props {
-  session: DemoSession | null;
-  resetting: boolean;
-  onReset: () => void;
-  onRunSample: (instruction: string) => void;
-  busy: boolean;
-}
+import { RefreshCw, Sparkles } from "lucide-react";
+import type { DemoSession } from "../types/workflow";
 
 const SAMPLE_SCENARIOS = [
   {
@@ -24,73 +16,26 @@ const SAMPLE_SCENARIOS = [
   },
 ];
 
-export function DemoSessionBar({ session, resetting, onReset, onRunSample, busy }: Props) {
-  return (
-    <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 font-bold text-white shadow-lg shadow-indigo-500/20">
-            TW
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold tracking-tight text-white">
-                TaskWeave VoiceOps
-              </h1>
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-300">
-                <ShieldCheck className="h-3 w-3" />
-                Read-Only Agent + HITL Gate
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              Team Griddy · Build with Google Gemini · Vertex AI + Google ADK + Firestore
-            </p>
-          </div>
-        </div>
+export function DemoSessionBar({ session, resetting, onReset }: {
+  session: DemoSession | null; resetting: boolean; onReset: () => void;
+}) {
+  return <div className="flex flex-wrap items-center gap-2 text-xs">
+    <span className="rounded-full border border-indigo-400/20 bg-indigo-400/10 px-3 py-1.5 text-indigo-200">Synthetic demo</span>
+    {session && <span className="rounded-full border border-slate-700 px-3 py-1.5 text-slate-300">
+      Planning requests {session.workflows_used}/{session.max_workflows}
+    </span>}
+    <button type="button" className="secondary-action" disabled={resetting || !session} onClick={onReset}>
+      <RefreshCw size={14} aria-hidden="true" /> {resetting ? "Resetting..." : "Reset session"}
+    </button>
+  </div>;
+}
 
-        <div className="flex flex-wrap items-center gap-2">
-          {session && (
-            <div className="rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs text-slate-300">
-              <span className="text-slate-400">Demo Session:</span>{" "}
-              <code className="font-mono text-indigo-300">
-                {session.session_id.slice(0, 8)}
-              </code>
-              <span className="mx-2 text-slate-600">|</span>
-              <span className="text-slate-400">Planning requests:</span>{" "}
-              <span className="font-medium text-white">
-                {session.workflows_used}/{session.max_workflows}
-              </span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={onReset}
-            disabled={resetting || !session}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
-            Reset Demo
-          </button>
-        </div>
-      </div>
-
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 border-t border-slate-800/70 px-4 py-2.5">
-        <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-400">
-          <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-          One-Click Sample Scenarios:
-        </span>
-        {SAMPLE_SCENARIOS.map((s) => (
-          <button
-            key={s.label}
-            type="button"
-            disabled={busy}
-            onClick={() => onRunSample(s.text)}
-            className="rounded-md border border-slate-700/80 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 transition hover:border-indigo-500/60 hover:bg-indigo-500/10 hover:text-indigo-200 disabled:opacity-50"
-          >
-            {s.label}
-          </button>
-        ))}
-      </div>
-    </header>
-  );
+export function SampleScenarios({ busy, onRunSample }: { busy: boolean; onRunSample: (text: string) => void }) {
+  return <section className="panel p-5">
+    <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={17} aria-hidden="true" className="text-violet-300" /> Sample reports</h2>
+    <div className="mt-3 flex flex-wrap gap-2">
+      {SAMPLE_SCENARIOS.map((sample) => <button key={sample.label} type="button" className="secondary-action"
+        disabled={busy} onClick={() => onRunSample(sample.text)}>{sample.label}</button>)}
+    </div>
+  </section>;
 }

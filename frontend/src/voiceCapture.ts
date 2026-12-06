@@ -46,20 +46,29 @@ export class SpeechGate {
   private loudSince: number | null = null;
   private lastVoice: number | null = null;
   private tickCount = 0;
+  private loudMin = 0;
+  private loudMax = 0;
   speechDetected = false;
 
   constructor(private settings: CaptureSettings) {}
 
   observe(rms: number, now: number): boolean {
     // Learn a steady starting noise floor before using energy to detect speech.
-    if (this.tickCount++ < 5 && rms < 0.08) {
+    if (this.tickCount++ < 5) {
       this.noiseFloor = this.tickCount === 1 ? rms : 0.7 * this.noiseFloor + 0.3 * rms;
       return false;
     }
     const threshold = Math.max(this.settings.speechLevel, this.noiseFloor * 2.8 + 0.004);
     if (rms >= threshold) {
-      this.loudSince ??= now;
-      if (now - this.loudSince >= 160) this.speechDetected = true;
+      if (this.loudSince === null) {
+        this.loudSince = now;
+        this.loudMin = this.loudMax = rms;
+      }
+      this.loudMin = Math.min(this.loudMin, rms);
+      this.loudMax = Math.max(this.loudMax, rms);
+      if (now - this.loudSince >= 160 && this.loudMax - this.loudMin >= Math.max(0.008, this.loudMax * 0.12)) {
+        this.speechDetected = true;
+      }
       if (this.speechDetected) this.lastVoice = now;
     } else {
       this.loudSince = null;
@@ -288,5 +297,28 @@ export class VoiceCapture {
   private stopTracks(attempt: CaptureAttempt): void {
     attempt.stream?.getTracks().forEach((track) => track.stop());
     attempt.stream = undefined;
+  }
+}
+
+
+/** Claims a finalized clip once. Only a deliberate retry may submit it again. */
+export class RecordingAnalysis {
+  private attempted = new WeakSet<Blob>();
+  private active = false;
+
+  async submit(
+    clip: VoiceClip, monitored: boolean, manual: boolean,
+    analyze: (clip: VoiceClip) => Promise<boolean>,
+  ): Promise<boolean> {
+    if (!clip.blob.size || this.active || (!manual && (!monitored || this.attempted.has(clip.blob)))) {
+      return false;
+    }
+    this.attempted.add(clip.blob);
+    this.active = true;
+    try {
+      return await analyze(clip);
+    } finally {
+      this.active = false;
+    }
   }
 }

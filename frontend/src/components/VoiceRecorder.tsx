@@ -5,6 +5,7 @@ import {
   DEFAULT_SPEECH_LEVEL,
   MAX_RECORDING_MS,
   VoiceCapture,
+  RecordingAnalysis,
 } from "../voiceCapture";
 import type { CaptureState, VoiceClip } from "../voiceCapture";
 
@@ -16,7 +17,7 @@ interface Props {
   onSubmitText: (text: string) => void;
 }
 
-function AudioPreview({ blob }: { blob: Blob }) {
+export function AudioPreview({ blob }: { blob: Blob }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     const nextUrl = URL.createObjectURL(blob);
@@ -33,6 +34,10 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
   const [autoStop, setAutoStop] = useState(true);
   const [silenceMs, setSilenceMs] = useState(DEFAULT_SILENCE_MS);
   const [speechLevel, setSpeechLevel] = useState(DEFAULT_SPEECH_LEVEL);
+  const analysis = useRef(new RecordingAnalysis());
+  const [attempt, setAttempt] = useState<{ blob: Blob; result: "sending" | "ready" | "failed" } | null>(null);
+  const submitRef = useRef(onSubmitVoice);
+  submitRef.current = onSubmitVoice;
   const capture = useRef<VoiceCapture | null>(null);
   const mounted = useRef(false);
 
@@ -51,21 +56,38 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
   const capturing = stage === "permission" || stage === "recording" || stage === "finishing";
   const start = () => { void capture.current?.start({ autoStop, silenceMs, speechLevel }); };
 
-  async function submitPreview(clip: VoiceClip) {
-    const accepted = await onSubmitVoice(clip);
-    if (accepted && mounted.current) capture.current?.cancel();
+  const preview = captureState.stage === "preview" ? captureState : null;
+  const result = attempt?.blob === preview?.clip.blob ? attempt?.result : undefined;
+
+  async function analyzeClip(clip: VoiceClip, monitored: boolean, manual: boolean) {
+    await analysis.current.submit(clip, monitored, manual, async (recording) => {
+      setAttempt({ blob: recording.blob, result: "sending" });
+      let accepted = false;
+      try {
+        accepted = await submitRef.current(recording);
+      } finally {
+        if (mounted.current) setAttempt({ blob: recording.blob, result: accepted ? "ready" : "failed" });
+      }
+      return accepted;
+    });
   }
 
+  useEffect(() => {
+    if (preview?.monitored && !busy) {
+      void analyzeClip(preview.clip, true, false);
+    }
+  }, [preview, busy]);
+
   return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 shadow-xl sm:p-5" aria-labelledby="report-heading">
-      <h2 id="report-heading" className="text-base font-semibold text-white">{clarification ? "Speak or type your clarification" : "Speak or type an operational update"}</h2>
+    <section className="panel voice-panel p-5 sm:p-8" aria-labelledby="report-heading">
+      <h2 id="report-heading" className="text-xl font-semibold tracking-tight text-white">{clarification ? "Speak or type your clarification" : "Speak or type an operational update"}</h2>
       <p className="mt-1 text-xs text-slate-400">{clarification ? "Answer the questions above. State any corrected order and quantity clearly." : "Include the order code, delivered quantity, condition and requested actions."}</p>
 
       <div className="mt-4 flex min-h-10 flex-wrap items-center gap-2">
         {!capturing && stage !== "preview" && (
           <button type="button" disabled={busy} onClick={start}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-            <Mic className="h-4 w-4" aria-hidden="true" /> Start recording
+            className="mic-control inline-flex items-center gap-3 rounded-2xl bg-indigo-600 px-6 py-4 font-semibold text-white disabled:opacity-50">
+            <Mic className="h-6 w-6" aria-hidden="true" /> Start recording
           </button>
         )}
         {stage === "recording" && (
@@ -87,12 +109,12 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
             : stage === "recording" ? (captureState.monitored
               ? captureState.speechDetected ? "Recording speech" : "Listening for speech"
               : "Recording. Use Stop to finish.")
-            : stage === "preview" ? "Recording ready to review"
+            : stage === "preview" ? (result === "ready" ? "Plan ready for review" : result === "failed" ? "Analysis failed. You can retry this clip." : result === "sending" ? "Submitting audio..." : captureState.monitored ? "Preparing analysis..." : "Preview ready")
             : null}
         </p>
         {stage === "recording" && (
           <span className="tabular-nums text-sm text-slate-300" aria-label="Recording duration">
-            {Math.floor(captureState.elapsedMs / 1000)}s / {MAX_RECORDING_MS / 1000}s
+            {Math.floor(captureState.elapsedMs / 1000)}s / {MAX_RECORDING_MS / 1000}s{autoStop && captureState.monitored ? " | Auto-stop on" : ""}
           </span>
         )}
       </div>
@@ -113,10 +135,12 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
           )}
           <AudioPreview blob={captureState.clip.blob} />
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={() => void submitPreview(captureState.clip)}
+            {(result === "failed" || (!captureState.monitored && !result)) && (
+            <button type="button" disabled={busy} onClick={() => void analyzeClip(captureState.clip, captureState.monitored, true)}
               className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-              {clarification ? "Submit spoken clarification" : "Analyze recording"}
+              {result === "failed" ? "Retry analysis" : clarification ? "Submit spoken clarification" : "Analyze recording"}
             </button>
+            )}
             <button type="button" disabled={busy} onClick={start} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-50">
               Record again
             </button>

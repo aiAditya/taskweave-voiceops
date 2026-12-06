@@ -183,6 +183,18 @@ export interface NotificationRecord {
   message: string;
   status: string;
   created_at: string;
+  dispatch_attempts?: number | null;
+  delivery_updated_at?: string | null;
+  next_attempt_at?: string | null;
+  sending_since?: string | null;
+}
+
+export interface SlackDispatchResult {
+  notification_id: string;
+  status: "PENDING" | "SENT" | "FAILED" | "UNKNOWN";
+  attempts: number;
+  next_attempt_at: string | null;
+  error_code: string | null;
 }
 
 export interface AuditLog {

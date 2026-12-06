@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/voiceCapture.ts", import.meta.url)
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 });
-const { VoiceCapture, SpeechGate, MAX_RECORDING_MS, MAX_AUDIO_BYTES } = await import(
+const { VoiceCapture, SpeechGate, RecordingAnalysis, MAX_RECORDING_MS, MAX_AUDIO_BYTES } = await import(
   "data:text/javascript;base64," + Buffer.from(outputText).toString("base64")
 );
 
@@ -68,7 +68,7 @@ test("speech gate does not auto-stop during initial silence or steady background
 test("speech gate honors the configured silence duration and resumes on speech", () => {
   const gate = new SpeechGate({ ...defaults, silenceMs: 3000 });
   for (let time = 0; time < 240; time += 40) gate.observe(0.004, time);
-  for (let time = 240; time <= 440; time += 40) gate.observe(0.12, time);
+  for (let time = 240; time <= 440; time += 40) gate.observe(time % 80 === 0 ? 0.12 : 0.07, time);
   assert.equal(gate.speechDetected, true);
   assert.equal(gate.observe(0.004, 3300), false);
   assert.equal(gate.observe(0.11, 3350), false);
@@ -80,7 +80,7 @@ test("silence ends recording at a preview after sustained speech", async () => {
   const harnessed = harness();
   await harnessed.capture.start(defaults);
   for (let time = 40; time < 240; time += 40) harnessed.step(time, 0.004);
-  for (let time = 240; time <= 440; time += 40) harnessed.step(time, 0.12);
+  for (let time = 240; time <= 440; time += 40) harnessed.step(time, time % 80 === 0 ? 0.12 : 0.07);
   for (let time = 480; time < 2440; time += 40) harnessed.step(time, 0.004);
   assert.equal(harnessed.states.at(-1).stage, "recording");
   harnessed.step(2440, 0.004);
@@ -187,4 +187,37 @@ test("a throttled browser cannot preview a clip that overran the duration limit"
   assert.equal(harnessed.states.at(-1).stage, "error");
   assert.match(harnessed.states.at(-1).message, /60-second limit/);
   assert.equal(harnessed.state.stoppedTracks, 1);
+});
+
+test("steady loud noise from startup or after a quiet interval never auto-stops as speech", () => {
+  for (const startsLoud of [true, false]) {
+    const gate = new SpeechGate(defaults);
+    for (let time = 0; time < 5000; time += 40) {
+      assert.equal(gate.observe(startsLoud || time >= 500 ? 0.15 : 0.004, time), false);
+    }
+    assert.equal(gate.speechDetected, false);
+  }
+});
+
+test("automatic finalized audio submits once across duplicate events and permits deliberate retry", async () => {
+  const analysis = new RecordingAnalysis();
+  const clip = { blob: new Blob(["test"], { type: "audio/webm" }), recordingMs: 2000 };
+  let calls = 0;
+  let release;
+  const analyze = async () => { calls++; return new Promise((resolve) => { release = resolve; }); };
+  const first = analysis.submit(clip, true, false, analyze);
+  assert.equal(await analysis.submit(clip, true, false, analyze), false);
+  assert.equal(await analysis.submit(clip, true, true, analyze), false);
+  release(false);
+  assert.equal(await first, false);
+  assert.equal(await analysis.submit(clip, true, false, analyze), false);
+  assert.equal(await analysis.submit(clip, true, true, async () => { calls++; return true; }), true);
+  assert.equal(calls, 2);
+});
+
+test("unmonitored and empty audio cannot be analyzed automatically", async () => {
+  const analysis = new RecordingAnalysis();
+  const callback = () => { assert.fail("Unexpected analysis"); };
+  assert.equal(await analysis.submit({ blob: new Blob(["noise"]), recordingMs: 20 }, false, false, callback), false);
+  assert.equal(await analysis.submit({ blob: new Blob(), recordingMs: 20 }, true, false, callback), false);
 });

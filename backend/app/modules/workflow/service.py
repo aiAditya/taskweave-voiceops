@@ -1,3 +1,4 @@
+import re
 import uuid
 from collections.abc import Awaitable
 from datetime import datetime, timezone
@@ -47,6 +48,21 @@ class WorkflowService:
         if voice_reply is not None:
             source.clarifications = [*wf.clarifications, voice_reply]
             source.voice_clarification_received = True
+        report = source.clarifications[-1] if source.clarifications else source.raw_instruction or source.transcript
+        if (
+            plan.delivery_record and plan.delivery_record.condition.value == "GOOD"
+            and len(plan.follow_up_tasks) == 1
+            and re.search(r"\bremaining\b[^.!?]*\bdelivered tomorrow\b", report, re.I)
+            and re.search(r"\bfollow[ -]up\b", report, re.I)
+            and not re.search(r"\breplacement\b|\bcredit\b", report, re.I)
+            and re.search(r"\breplacement\b|\bcredit\b", plan.follow_up_tasks[0].title, re.I)
+        ):
+            task = plan.follow_up_tasks[0].model_copy(update={
+                "title": f"Follow up on remaining {plan.delivery_record.order_code} delivery tomorrow",
+                "description": "Verify that the outstanding shipment arrives tomorrow, as reported by the operator.",
+                "due_hours_from_now": 24,
+            })
+            plan = plan.model_copy(update={"follow_up_tasks": [task]})
         validation_started = perf_counter()
         normalized_plan, validation_result = self._validate_draft(
             session_id, source, plan, allow_policy_additions=True

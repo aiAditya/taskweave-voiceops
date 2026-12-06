@@ -265,6 +265,7 @@ class ExecutionService:
                 subject=draft.subject,
                 message=draft.message,
                 status=OutboxStatus.PENDING.value if live else "SENT_SIMULATED",
+                dispatch_attempts=0 if live else None,
                 created_at=now,
             ))
             if live:

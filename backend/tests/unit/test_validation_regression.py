@@ -1643,3 +1643,29 @@ def test_spoken_clarification_is_revision_scoped_and_requires_voice_confirmation
         assert len(repo.list_deliveries(sid)) == 1
     finally:
         app.dependency_overrides.clear()
+
+
+
+def test_1043_tomorrow_followup_corrects_generic_replacement_draft():
+    def planner(_sid, report):
+        plan = _dispatcher_plan(report)
+        plan.follow_up_tasks[0].title = "Open replacement or credit review"
+        return plan
+
+    client, repo = _setup_client(planner)
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        payload = {"instruction": ORD_1043_REPORT}
+        workflow = client.post("/api/v1/workflows/text", headers={"X-Demo-Session-Id": sid}, json=payload).json()
+        assert workflow["validation_result"]["valid"]
+        proposed = workflow["proposed_plan"]
+        assert proposed["delivery_record"]["delivered_quantity"] == 20
+        assert proposed["delivery_record"]["discrepancy_quantity"] == 4
+        assert len(proposed["follow_up_tasks"]) == 1
+        task = proposed["follow_up_tasks"][0]
+        assert task["title"] == "Follow up on remaining ORD-1043 delivery tomorrow"
+        assert task["due_hours_from_now"] == 24
+        assert task["assignee_id"] == "tm_marcus"
+        assert repo.list_tasks(sid) == []
+    finally:
+        app.dependency_overrides.clear()

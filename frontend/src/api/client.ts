@@ -8,6 +8,7 @@ import {
   PlanValidationPreview,
   ProposedActionPlan,
   ReferenceData,
+  SlackDispatchResult,
   WorkflowRun,
 } from "../types/workflow";
 
@@ -210,4 +211,14 @@ export async function fetchNotifications(sessionId: string): Promise<Notificatio
 
 export async function fetchAuditLogs(sessionId: string): Promise<AuditLog[]> {
   return apiFetch<AuditLog[]>("/records/audit-logs", {}, sessionId);
+}
+
+export function dispatchSlackNotification(
+  sessionId: string, workflowId: string, notificationId: string, token: string,
+): Promise<SlackDispatchResult> {
+  return apiFetch<SlackDispatchResult>(
+    "/workflows/" + encodeURIComponent(workflowId) + "/notifications/" + encodeURIComponent(notificationId) + "/dispatch",
+    { method: "POST", headers: { "X-Slack-Operator-Token": token }, cache: "no-store" },
+    sessionId,
+  );
 }

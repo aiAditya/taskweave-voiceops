@@ -16,7 +16,11 @@ def delivery_policy(shortage: int, condition: str, customer_tier: str) -> Delive
     if condition == DeliveryCondition.REFUSED.value or (enterprise and shortage > 0):
         return DeliveryPolicy(
             "SOP-SHORTAGE-ENT-01", True, "HIGH",
-            ("Create a replacement or credit review task within the enterprise SLA.",),
+            (
+                "Track delivery of the outstanding quantity at the operator's stated time."
+                if condition == DeliveryCondition.GOOD.value
+                else "Review whether replacement or credit is appropriate for damaged or refused goods.",
+            ),
         )
     if condition == DeliveryCondition.DAMAGED.value or (enterprise and condition != DeliveryCondition.GOOD.value):
         return DeliveryPolicy(

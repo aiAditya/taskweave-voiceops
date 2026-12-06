@@ -1,6 +1,9 @@
+
+
+
 # Live Slack on the restricted demo
 
-Live mode is available only on the IAM-restricted Cloud Run service `taskweave-voiceops-smoke`. An operator credential is required to dispatch. The browser never gets the webhook or operator credential. Selecting Slack in a draft stores a simulated alert by default. In live mode approval commits a pending notification and a durable job. An authorized dispatch request sends that single job after commit.
+Live mode is available only on the IAM-restricted Cloud Run service `taskweave-voiceops-smoke`. An operator credential is required to dispatch. The webhook remains server-side. For browser dispatch, the operator enters their credential for each send. The form clears it immediately and does not persist it. Selecting Slack in a draft stores a simulated alert by default. In live mode approval commits a pending notification and a durable job. An authorized dispatch request sends that single job after commit.
 
 ## Slack app
 
@@ -52,6 +55,10 @@ SLACK_MODE=live bash scripts/deploy_smoke_cloud_shell.sh
 ```
 
 The script configures secret-backed environment variables, enforces restricted smoke IAM and checks that an anonymous health request is denied. Keep the production service in simulated mode. Run the script without `SLACK_MODE=live` to disable live dispatch on a subsequent smoke deployment.
+
+## Browser dispatch
+
+On the authenticated smoke service, approve a plan with a Slack notification, then open **Integrations**. Enter the operator credential beside the pending notification and choose **Send to Slack**. Check the status and attempt count against one message in the configured channel. A failed authorization leaves the outbox untouched. Use **Refresh status** after checking Slack when a result is uncertain.
 
 ## Real Slack verification
 

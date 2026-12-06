@@ -77,10 +77,12 @@ def test_approval_enqueues_once_and_only_operator_can_dispatch(slack_settings, m
         record = repo.list_notifications(sid)[0]
         assert result["created_records"]["notification_ids"] == [record.notification_id]
         assert record.channel == "SLACK" and record.status == "PENDING"
+        assert record.dispatch_attempts == 0
         assert posted == []
 
         route = f"{path}/notifications/{record.notification_id}/dispatch"
         assert client.post(route, headers=headers).status_code == 403
+        assert client.post(route, headers={**headers, "X-Slack-Operator-Token": "invalid"}).status_code == 403
         other = client.post("/api/v1/demo-sessions").json()["session_id"]
         assert client.post(route, headers={**operator_headers, "X-Demo-Session-Id": other}).status_code == 404
         sent = client.post(route, headers=operator_headers)
@@ -97,7 +99,11 @@ def test_approval_enqueues_once_and_only_operator_can_dispatch(slack_settings, m
         ]:
             assert expected in posted[0]
         assert len(repo.list_deliveries(sid)) == len(repo.list_audit_logs(sid)) == 1
-        assert repo.list_notifications(sid)[0].status == "SENT"
+        delivered = repo.list_notifications(sid)[0]
+        assert delivered.status == "SENT"
+        assert delivered.dispatch_attempts == 1
+        assert delivered.delivery_updated_at is not None
+        assert delivered.sending_since is None
     finally:
         app.dependency_overrides.clear()
 
@@ -142,6 +148,7 @@ def test_concurrent_dispatch_uses_one_claim(slack_settings, monkeypatch):
                 pending = service.dispatch_slack(sid, workflow["workflow_id"], notice.notification_id)
                 assert pending.status == OutboxStatus.PENDING
                 assert pending.attempts == 1
+                assert repo.list_notifications(sid)[0].sending_since is not None
             finally:
                 resume.set()
             assert first.result(5).status == OutboxStatus.SENT

@@ -300,6 +300,10 @@ class NotificationRecord(BaseModel):
     message: str
     status: str = "SENT_SIMULATED"
     created_at: datetime
+    dispatch_attempts: int | None = None
+    delivery_updated_at: datetime | None = None
+    next_attempt_at: datetime | None = None
+    sending_since: datetime | None = None
 
 
 class OutboxStatus(str, Enum):
