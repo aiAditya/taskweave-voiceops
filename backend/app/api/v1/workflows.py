@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.dependencies import (
     get_execution_service,
     get_workflow_service,
@@ -25,8 +26,9 @@ class ClarifyWorkflowRequest(BaseModel):
 class ApproveWorkflowRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=128)
     approved_plan: ProposedActionPlan | None = None
-    expected_plan_version: int | None = None
-    expected_plan_hash: str | None = None
+    expected_plan_version: int = Field(ge=1)
+    expected_plan_hash: str = Field(min_length=1, max_length=64)
+    voice_review_confirmed: bool = False
 
 
 class RejectWorkflowRequest(BaseModel):
@@ -43,7 +45,7 @@ async def create_voice_workflow(
     session_id: str = Depends(require_session_id),
     service: WorkflowService = Depends(get_workflow_service),
 ) -> WorkflowRun:
-    audio_bytes = await audio.read()
+    audio_bytes = await audio.read(settings.max_audio_bytes + 1)
     return await service.submit_voice_workflow(
         session_id=session_id,
         audio_bytes=audio_bytes,
@@ -99,6 +101,7 @@ def approve_workflow(
         edited_plan=payload.approved_plan,
         expected_plan_version=payload.expected_plan_version,
         expected_plan_hash=payload.expected_plan_hash,
+        voice_review_confirmed=payload.voice_review_confirmed,
     )
 
 

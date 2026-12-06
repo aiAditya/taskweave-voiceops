@@ -1,7 +1,13 @@
 import uuid
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 
-from app.domain.exceptions import QuotaExceededError
+from app.domain.exceptions import (
+    PlanValidationError,
+    SessionNotFoundError,
+    StalePlanError,
+    WorkflowNotFoundError,
+)
 from app.domain.models import (
     InputType,
     ProposedActionPlan,
@@ -9,6 +15,7 @@ from app.domain.models import (
     WorkflowRun,
     WorkflowStatus,
 )
+from app.domain.order_codes import order_references
 from app.domain.state_machine import validate_transition
 from app.modules.agent.planner import PlanningAgentProtocol
 from app.modules.validation.service import compute_plan_hash, validate_plan
@@ -21,11 +28,6 @@ class WorkflowService:
         self._repo = repo
         self._agent = agent
 
-    def _check_quota(self, session_id: str) -> None:
-        session = self._repo.get_session(session_id)
-        if session.workflows_used >= session.max_workflows:
-            raise QuotaExceededError(session.max_workflows)
-
     def _finalize_plan(
         self,
         *,
@@ -36,9 +38,11 @@ class WorkflowService:
         transcript: str,
         bump_version: bool = False,
     ) -> WorkflowRun:
+        source = wf.model_copy(update={"transcript": transcript})
         normalized_plan, validation_result = validate_plan(
             plan=plan,
-            transcript=transcript,
+            order_authority=source.order_authority,
+            quantity_authority=source.quantity_authority,
             orders=self._repo.list_orders(session_id),
             customers=self._repo.list_customers(session_id),
             team_members=self._repo.list_team_members(session_id),
@@ -48,7 +52,7 @@ class WorkflowService:
         clarification_questions = list(normalized_plan.clarification_questions)
         needs_clarification = normalized_plan.clarification_needed
         for err in validation_result.blocking_errors:
-            if err.code in {"ORDER_NOT_FOUND", "INVALID_QUANTITY"}:
+            if err.code in {"ORDER_NOT_FOUND", "INVALID_QUANTITY", "AMBIGUOUS_ORDER", "AMBIGUOUS_QUANTITY", "MISSING_DELIVERY_RECORD"}:
                 needs_clarification = True
                 if err.message not in clarification_questions:
                     clarification_questions.append(err.message)
@@ -76,143 +80,125 @@ class WorkflowService:
                 "tool_trace": trace,
             }
         )
-        return self._repo.save_workflow(session_id, updated)
+        return self._finish_planning(session_id, wf, updated)
+
+    def _finish_planning(
+        self, session_id: str, original: WorkflowRun, updated: WorkflowRun
+    ) -> WorkflowRun:
+        def finish(current: WorkflowRun) -> WorkflowRun:
+            if current != original:
+                raise StalePlanError("The workflow changed during planning.")
+            validate_transition(current.workflow_id, current.status, updated.status)
+            return updated
+
+        return self._repo.update_workflow(session_id, original.workflow_id, finish)
+
+    async def _complete_planning(
+        self,
+        session_id: str,
+        workflow: WorkflowRun,
+        planning: Awaitable[tuple[ProposedActionPlan, list[ToolTraceEntry]]],
+        *,
+        clarification: bool = False,
+    ) -> WorkflowRun:
+        try:
+            plan, trace = await planning
+            transcript = plan.transcript or workflow.raw_instruction or ""
+            if clarification and workflow.input_type == InputType.VOICE:
+                transcript = workflow.transcript
+            return self._finalize_plan(
+                session_id=session_id,
+                wf=workflow,
+                plan=plan,
+                trace=workflow.tool_trace + trace,
+                transcript=transcript,
+                bump_version=clarification,
+            )
+        except Exception:
+            failed = workflow.model_copy(update={
+                "status": WorkflowStatus.FAILED,
+                "error_message": "Planning or plan validation failed. Submit a new report to retry.",
+            })
+            try:
+                self._finish_planning(session_id, workflow, failed)
+            except (StalePlanError, SessionNotFoundError, WorkflowNotFoundError):
+                # A concurrent state change or reset already owns the workflow.
+                pass
+            raise
+
+    def _start_workflow(
+        self, session_id: str, input_type: InputType, instruction: str | None = None
+    ) -> WorkflowRun:
+        workflow = WorkflowRun(
+            workflow_id=f"wf_{uuid.uuid4().hex[:12]}",
+            status=WorkflowStatus.PLANNING,
+            input_type=input_type,
+            raw_instruction=instruction,
+            transcript=instruction or "",
+            created_at=datetime.now(timezone.utc),
+        )
+        return self._repo.start_planning(session_id, workflow)
 
     async def submit_voice_workflow(
-        self,
-        session_id: str,
-        audio_bytes: bytes,
-        content_type: str | None,
+        self, session_id: str, audio_bytes: bytes, content_type: str | None
     ) -> WorkflowRun:
-        self._check_quota(session_id)
         validated = validate_audio_upload(audio_bytes, content_type)
-
-        now = datetime.now(timezone.utc)
-        wf = WorkflowRun(
-            workflow_id=f"wf_{uuid.uuid4().hex[:12]}",
-            status=WorkflowStatus.PLANNING,
-            input_type=InputType.VOICE,
-            created_at=now,
-        )
-        self._repo.save_workflow(session_id, wf)
-        self._repo.increment_workflow_count(session_id)
-
-        try:
-            plan, trace = await self._agent.plan_from_voice(
-                session_id=session_id,
-                audio_bytes=validated.data,
-                mime_type=validated.mime_type,
-            )
-        except Exception as exc:
-            failed = wf.model_copy(
-                update={
-                    "status": WorkflowStatus.FAILED,
-                    "error_message": str(exc),
-                }
-            )
-            self._repo.save_workflow(session_id, failed)
-            raise
-
-        return self._finalize_plan(
-            session_id=session_id,
-            wf=wf,
-            plan=plan,
-            trace=trace,
-            transcript=plan.transcript,
+        workflow = self._start_workflow(session_id, InputType.VOICE)
+        return await self._complete_planning(
+            session_id,
+            workflow,
+            self._agent.plan_from_voice(
+                session_id=session_id, audio_bytes=validated.data, mime_type=validated.mime_type
+            ),
         )
 
-    async def submit_text_workflow(
-        self,
-        session_id: str,
-        instruction: str,
-    ) -> WorkflowRun:
-        self._check_quota(session_id)
-        now = datetime.now(timezone.utc)
-        wf = WorkflowRun(
-            workflow_id=f"wf_{uuid.uuid4().hex[:12]}",
-            status=WorkflowStatus.PLANNING,
-            input_type=InputType.TEXT,
-            transcript=instruction,
-            created_at=now,
-        )
-        self._repo.save_workflow(session_id, wf)
-        self._repo.increment_workflow_count(session_id)
-
-        try:
-            plan, trace = await self._agent.plan_from_text(
-                session_id=session_id,
-                instruction=instruction,
-            )
-        except Exception as exc:
-            failed = wf.model_copy(
-                update={
-                    "status": WorkflowStatus.FAILED,
-                    "error_message": str(exc),
-                }
-            )
-            self._repo.save_workflow(session_id, failed)
-            raise
-
-        return self._finalize_plan(
-            session_id=session_id,
-            wf=wf,
-            plan=plan,
-            trace=trace,
-            transcript=plan.transcript or instruction,
+    async def submit_text_workflow(self, session_id: str, instruction: str) -> WorkflowRun:
+        workflow = self._start_workflow(session_id, InputType.TEXT, instruction)
+        return await self._complete_planning(
+            session_id, workflow, self._agent.plan_from_text(session_id=session_id, instruction=instruction)
         )
 
     async def clarify_workflow(
-        self,
-        session_id: str,
-        workflow_id: str,
-        clarification_text: str,
+        self, session_id: str, workflow_id: str, clarification_text: str
     ) -> WorkflowRun:
-        wf = self._repo.get_workflow(session_id, workflow_id)
-        validate_transition(workflow_id, wf.status, WorkflowStatus.PLANNING)
+        original_codes, _ = order_references(clarification_text)
+        corrected_codes, malformed = order_references(clarification_text, clarification=True)
+        if original_codes and not corrected_codes and not malformed:
+            raise PlanValidationError("Provide the correct order code in the clarification.")
 
-        combined_instruction = (
-            f"Original report: {wf.transcript}\n"
-            f"Operator clarification: {clarification_text}"
+        def start(current: WorkflowRun) -> WorkflowRun:
+            validate_transition(workflow_id, current.status, WorkflowStatus.PLANNING)
+            raw_instruction = current.raw_instruction
+            if current.input_type == InputType.TEXT and raw_instruction is None:
+                raw_instruction = clarification_text
+            return current.model_copy(update={
+                "status": WorkflowStatus.PLANNING,
+                "raw_instruction": raw_instruction,
+                "clarifications": [*current.clarifications, clarification_text],
+            })
+
+        workflow = self._repo.update_workflow(session_id, workflow_id, start, count_invocation=True)
+        report = workflow.raw_instruction or workflow.transcript
+        clarifications = "\n".join(workflow.clarifications)
+        codes = ", ".join(workflow.order_authority[0])
+        order_context = f"Authoritative order reference for this revision: {codes}." if codes else ""
+        instruction = (
+            f"Original report: {report}\nOperator clarifications (latest takes precedence):\n"
+            f"{clarifications}\n{order_context}"
         )
-        planning_wf = wf.model_copy(update={"status": WorkflowStatus.PLANNING})
-        self._repo.save_workflow(session_id, planning_wf)
-
-        try:
-            plan, trace = await self._agent.plan_from_text(
-                session_id=session_id,
-                instruction=combined_instruction,
-            )
-        except Exception as exc:
-            failed = planning_wf.model_copy(
-                update={"status": WorkflowStatus.FAILED, "error_message": str(exc)}
-            )
-            self._repo.save_workflow(session_id, failed)
-            raise
-
-        return self._finalize_plan(
-            session_id=session_id,
-            wf=planning_wf,
-            plan=plan,
-            trace=wf.tool_trace + trace,
-            transcript=f"{wf.transcript} | Clarification: {clarification_text}",
-            bump_version=True,
+        return await self._complete_planning(
+            session_id, workflow, self._agent.plan_from_text(session_id=session_id, instruction=instruction),
+            clarification=True,
         )
 
     def reject_workflow(
-        self,
-        session_id: str,
-        workflow_id: str,
-        reason: str | None = None,
+        self, session_id: str, workflow_id: str, reason: str | None = None
     ) -> WorkflowRun:
-        wf = self._repo.get_workflow(session_id, workflow_id)
-        validate_transition(workflow_id, wf.status, WorkflowStatus.REJECTED)
-        updated = wf.model_copy(
-            update={
-                "status": WorkflowStatus.REJECTED,
-                "error_message": reason,
-            }
-        )
-        return self._repo.save_workflow(session_id, updated)
+        def reject(current: WorkflowRun) -> WorkflowRun:
+            validate_transition(workflow_id, current.status, WorkflowStatus.REJECTED)
+            return current.model_copy(update={"status": WorkflowStatus.REJECTED, "error_message": reason})
+
+        return self._repo.update_workflow(session_id, workflow_id, reject)
 
     def get_workflow(self, session_id: str, workflow_id: str) -> WorkflowRun:
         return self._repo.get_workflow(session_id, workflow_id)

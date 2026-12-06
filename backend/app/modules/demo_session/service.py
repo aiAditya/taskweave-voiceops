@@ -35,9 +35,5 @@ class DemoSessionService:
         return self._repo.get_session(session_id)
 
     def reset_session(self, session_id: str) -> DemoSession:
-        return self._repo.reset_session(
-            session_id=session_id,
-            customers=get_seed_customers(),
-            orders=get_seed_orders(),
-            team_members=get_seed_team_members(),
-        )
+        self._repo.get_session(session_id)
+        return self.create_session()

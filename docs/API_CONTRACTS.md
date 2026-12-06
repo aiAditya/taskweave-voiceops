@@ -52,8 +52,9 @@ Returns metadata and quota for the active `X-Demo-Session-Id`.
 - **Errors:** `404 SESSION_NOT_FOUND` if expired or invalid.
 
 ### `POST /api/v1/demo-sessions/reset`
-Clears all workflows, deliveries, tasks, notifications, and audit logs for the current session and re-seeds fresh synthetic data.
-- **Response `200 OK`:** `{ "session_id": "...", "reset": true, "workflows_used": 0 }`
+Requires the current `X-Demo-Session-Id`. Returns a complete `DemoSession` with a new UUID, which is also the replacement bearer token, a fresh allowance, and fresh synthetic records. Use the new value on subsequent requests.
+
+The old session and its records are retained. In-flight requests scoped to the old session may finish there. The old token remains usable until its original expiration, and the API then denies access. The repository and deployment scripts do not implement physical cleanup of expired session data.
 
 ---
 
@@ -84,7 +85,7 @@ Accepts a spoken audio recording, runs the Google ADK planning agent, and return
 - **Errors:** `400 INVALID_AUDIO`, `413 PAYLOAD_TOO_LARGE`, `429 SESSION_QUOTA_EXCEEDED`, `502 AGENT_UPSTREAM_ERROR`.
 
 ### `POST /api/v1/workflows/text`
-Text-input fallback (or one-click sample scenario) using the exact same ADK planning pipeline.
+Text input uses the same ADK planner as voice. The response retains the original instruction in `raw_instruction` alongside the model-generated `transcript`. Validation uses the original text for explicit order references and delivered quantities. If the reported count conflicts with the proposal, correct the proposal to match or submit an explicit clarification. The system requests clarification for ambiguous order references and quantities.
 - **Request Body:**
   ```json
   { "instruction": "Order ORD-1042 delivered to Acme Logistics, 2 pallets damaged, notify Sarah." }
@@ -92,7 +93,7 @@ Text-input fallback (or one-click sample scenario) using the exact same ADK plan
 - **Response `200 OK`:** Same `WorkflowResponse` schema as `/workflows/voice`.
 
 ### `POST /api/v1/workflows/{workflow_id}/clarify`
-Submits follow-up text (or audio) when `status == "NEEDS_CLARIFICATION"`.
+Submits follow-up text while the workflow needs clarification or awaits approval. Clarifications are stored separately and count against the session model-call allowance. The latest clarification with an explicit order replaces the earlier explicit order reference and creates a new plan revision.
 - **Request Body:** `{ "clarification_text": "It was order ORD-1042 for Acme Logistics." }`
 - **Response `200 OK`:** Updated `WorkflowResponse`.
 
@@ -102,9 +103,14 @@ Human approval gate. Triggers deterministic validation and atomic Firestore exec
   ```json
   {
     "idempotency_key": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-    "approved_plan": { "...": "Optional user-edited ProposedActionPlan; defaults to stored proposed_plan if omitted" }
+    "approved_plan": { "...": "Optional edited plan. Omit to use the stored proposal." },
+    "expected_plan_version": 1,
+    "expected_plan_hash": "9f8d7317098dc22e",
+    "voice_review_confirmed": true
   }
   ```
+- Voice approval requires explicit confirmation of the recognized details and the reviewed version and hash. All approvals, including edits to typed plans, require the reviewed version and hash.
+- Retry an ambiguous approval with the same key and request. A matching retry returns the committed records with `idempotent_replay: true`. Changing the request or workflow with the same key returns `409 IDEMPOTENCY_CONFLICT` within that session.
 - **Response `200 OK`:**
   ```json
   {
@@ -120,7 +126,7 @@ Human approval gate. Triggers deterministic validation and atomic Firestore exec
     "executed_at": "2026-12-05T12:06:10Z"
   }
   ```
-- **Errors:** `404 WORKFLOW_NOT_FOUND`, `409 INVALID_STATE_TRANSITION`, `422 PLAN_VALIDATION_FAILED`.
+- **Errors:** `404 WORKFLOW_NOT_FOUND`, `409 INVALID_STATE_TRANSITION`, `409 STALE_PLAN`, `409 IDEMPOTENCY_CONFLICT`, `409 DUPLICATE_DELIVERY`, and `422` for invalid plans or missing voice confirmation.
 
 ### `POST /api/v1/workflows/{workflow_id}/reject`
 Rejects a proposed plan without writing any business records.
@@ -139,6 +145,5 @@ All endpoints below are scoped to `X-Demo-Session-Id`:
 - `GET /api/v1/records/reference` — Returns seeded `customers`, `orders`, and `team_members` (used by UI dropdowns and sample prompt hints).
 - `GET /api/v1/records/deliveries` — Lists validated delivery records.
 - `GET /api/v1/records/tasks` — Lists follow-up tasks.
-- `PATCH /api/v1/records/tasks/{task_id}` — Updates task status (`OPEN` | `IN_PROGRESS` | `DONE`) deterministically.
 - `GET /api/v1/records/notifications` — Lists manager notifications.
 - `GET /api/v1/records/audit-logs` — Lists immutable execution audit logs.

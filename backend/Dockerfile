@@ -21,4 +21,4 @@ COPY backend/app ./app
 COPY --from=frontend-builder /frontend/dist ./static
 
 EXPOSE 8080
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port ${PORT:-8080}"]

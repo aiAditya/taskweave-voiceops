@@ -31,14 +31,13 @@ def get_current_demo_session(
     return service.get_session(session_id)
 
 
-@router.post("/reset")
+@router.post(
+    "/reset",
+    response_model=DemoSession,
+    dependencies=[Depends(rate_limit_session_creation)],
+)
 def reset_demo_session(
     session_id: str = Depends(require_session_id),
     service: DemoSessionService = Depends(get_demo_session_service),
-) -> dict:
-    session = service.reset_session(session_id)
-    return {
-        "session_id": session.session_id,
-        "reset": True,
-        "workflows_used": session.workflows_used,
-    }
+) -> DemoSession:
+    return service.reset_session(session_id)

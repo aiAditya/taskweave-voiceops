@@ -15,7 +15,7 @@ interface Props {
   workflow: WorkflowRun;
   reference: ReferenceData | null;
   busy: boolean;
-  onApprove: (workflowId: string, editedPlan: ProposedActionPlan) => void;
+  onApprove: (workflowId: string, editedPlan: ProposedActionPlan, voiceReviewConfirmed: boolean) => void;
   onReject: (workflowId: string) => void;
   onClarify: (workflowId: string, text: string) => void;
 }
@@ -30,11 +30,13 @@ export function PlanReviewCard({
 }: Props) {
   const [plan, setPlan] = useState<ProposedActionPlan | null>(workflow.proposed_plan);
   const [clarifyText, setClarifyText] = useState("");
+  const [confirmedRevision, setConfirmedRevision] = useState<string | null>(null);
   const [showTrace, setShowTrace] = useState(false);
 
   useEffect(() => {
     setPlan(workflow.proposed_plan ? structuredClone(workflow.proposed_plan) : null);
     setClarifyText("");
+    setConfirmedRevision(null);
   }, [workflow]);
 
   const members = reference?.team_members ?? [];
@@ -110,9 +112,15 @@ export function PlanReviewCard({
   const hasInvalidEditedQty =
     plan.delivery_record !== null &&
     (plan.delivery_record.delivered_quantity === null ||
+      !Number.isInteger(plan.delivery_record.delivered_quantity) ||
       plan.delivery_record.delivered_quantity < 0 ||
       plan.delivery_record.delivered_quantity > plan.delivery_record.expected_quantity);
-  const hasBlockingErrors = serverBlockingErrors.length > 0 || hasInvalidEditedQty;
+  const planEdited = JSON.stringify(plan) !== JSON.stringify(workflow.proposed_plan);
+  const legacyTextPlan = workflow.input_type === "TEXT" && workflow.raw_instruction === null;
+  const hasBlockingErrors = (serverBlockingErrors.length > 0 && !planEdited) || hasInvalidEditedQty;
+  const isVoice = workflow.input_type === "VOICE";
+  const reviewRevision = JSON.stringify([workflow.workflow_id, workflow.plan_version, workflow.plan_hash, plan]);
+  const voiceReviewConfirmed = isVoice && confirmedRevision === reviewRevision;
 
   return (
     <section className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 shadow-xl">
@@ -147,6 +155,15 @@ export function PlanReviewCard({
         </button>
       </div>
 
+      {workflow.raw_instruction && workflow.raw_instruction !== workflow.transcript && (
+        <p className="mt-3 text-xs text-slate-300">Original instruction ? {workflow.raw_instruction}</p>
+      )}
+      {workflow.clarifications.length > 0 && (
+        <p className="mt-2 text-xs text-slate-300">
+          Latest clarification ? {workflow.clarifications[workflow.clarifications.length - 1]}
+        </p>
+      )}
+
       {showTrace && (
         <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
           {workflow.tool_trace.map((t, idx) => (
@@ -160,11 +177,11 @@ export function PlanReviewCard({
         </div>
       )}
 
-      {hasBlockingErrors && (
+      {(hasBlockingErrors || serverBlockingErrors.length > 0) && (
         <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
             <XCircle className="h-4 w-4" />
-            Blocking Validation Errors (Approval Disabled)
+            {planEdited ? "Original plan errors ? edits are checked on approval" : "Blocking validation errors"}
           </div>
           <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-rose-200">
             {serverBlockingErrors.map((err, i) => (
@@ -443,6 +460,41 @@ export function PlanReviewCard({
         </div>
       </div>
 
+      {(serverBlockingErrors.length > 0 || legacyTextPlan || isVoice) && (
+        <form
+          className="mt-4 flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (clarifyText.trim()) onClarify(workflow.workflow_id, clarifyText.trim());
+          }}
+        >
+          <input
+            aria-label="Correct order or delivery details"
+            value={clarifyText}
+            onChange={(event) => setClarifyText(event.target.value)}
+            placeholder={legacyTextPlan ? "Restate the original report" : "Correct the order or delivery details"}
+            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+          />
+          <button type="submit" disabled={busy || !clarifyText.trim()} className="rounded-lg bg-slate-800 px-3 py-2 text-sm disabled:opacity-50">
+            Replan
+          </button>
+        </form>
+      )}
+
+      {isVoice && (
+        <label className="mt-4 flex items-start gap-2 text-sm text-slate-200">
+          <input
+            type="checkbox"
+            checked={voiceReviewConfirmed}
+            disabled={busy}
+            onChange={(event) => setConfirmedRevision(event.target.checked ? reviewRevision : null)}
+          />
+          {plan.delivery_record
+            ? `I verified the recognized order ${plan.delivery_record.order_code} and quantities (${plan.delivery_record.delivered_quantity ?? "unspecified"} delivered, ${plan.delivery_record.expected_quantity} expected).`
+            : "I reviewed the voice transcript and confirm this plan contains no delivery quantities."}
+        </label>
+      )}
+
       <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-slate-800 pt-4">
         <button
           type="button"
@@ -455,8 +507,8 @@ export function PlanReviewCard({
         </button>
         <button
           type="button"
-          disabled={busy || hasBlockingErrors}
-          onClick={() => onApprove(workflow.workflow_id, plan)}
+          disabled={busy || hasBlockingErrors || legacyTextPlan || (isVoice && !voiceReviewConfirmed)}
+          onClick={() => onApprove(workflow.workflow_id, plan, voiceReviewConfirmed)}
           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500 disabled:opacity-50"
         >
           <CheckCircle2 className="h-4 w-4" />

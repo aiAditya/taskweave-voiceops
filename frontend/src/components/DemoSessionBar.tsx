@@ -16,7 +16,7 @@ const SAMPLE_SCENARIOS = [
   },
   {
     label: "Cold-Chain Urgent Alert (ORD-1044)",
-    text: "BlueWave Pharma order ORD-1044 arrived with 1 thermal container showing a temperature warning, 5 containers are good. Escalate to Priya immediately and create an urgent QA task.",
+    text: "BlueWave Pharma order ORD-1044 arrived. Received 6 thermal containers. One showed a temperature warning. Escalate to Priya immediately and create an urgent QA task.",
   },
   {
     label: "Clean Standard Delivery (ORD-1045)",
@@ -56,7 +56,7 @@ export function DemoSessionBar({ session, resetting, onReset, onRunSample, busy 
                 {session.session_id.slice(0, 8)}
               </code>
               <span className="mx-2 text-slate-600">|</span>
-              <span className="text-slate-400">Quota:</span>{" "}
+              <span className="text-slate-400">Model calls:</span>{" "}
               <span className="font-medium text-white">
                 {session.workflows_used}/{session.max_workflows}
               </span>
@@ -65,7 +65,7 @@ export function DemoSessionBar({ session, resetting, onReset, onRunSample, busy 
           <button
             type="button"
             onClick={onReset}
-            disabled={resetting || busy}
+            disabled={resetting || !session}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />

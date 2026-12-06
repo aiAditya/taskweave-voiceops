@@ -7,7 +7,6 @@ import {
   NotificationRecord,
   ProposedActionPlan,
   ReferenceData,
-  TaskStatus,
   WorkflowRun,
 } from "../types/workflow";
 
@@ -22,8 +21,7 @@ export function setStoredSessionId(sessionId: string): void {
   localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const sid = getStoredSessionId();
+async function apiFetch<T>(path: string, init: RequestInit = {}, sid = getStoredSessionId()): Promise<T> {
   const headers = new Headers(init.headers);
   if (sid) {
     headers.set("X-Demo-Session-Id", sid);
@@ -46,7 +44,14 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function ensureDemoSession(): Promise<DemoSession> {
+let sessionInitialization: Promise<DemoSession> | undefined;
+
+export function ensureDemoSession(): Promise<DemoSession> {
+  sessionInitialization ??= initializeDemoSession().finally(() => { sessionInitialization = undefined; });
+  return sessionInitialization;
+}
+
+async function initializeDemoSession(): Promise<DemoSession> {
   const existing = getStoredSessionId();
   if (existing) {
     try {
@@ -60,13 +65,16 @@ export async function ensureDemoSession(): Promise<DemoSession> {
   return created;
 }
 
-export async function resetDemoSession(): Promise<DemoSession> {
-  await apiFetch("/demo-sessions/reset", { method: "POST" });
-  return await apiFetch<DemoSession>("/demo-sessions/current");
+export async function resetDemoSession(sessionId: string): Promise<DemoSession> {
+  return apiFetch<DemoSession>("/demo-sessions/reset", { method: "POST" }, sessionId);
 }
 
-export async function fetchReferenceData(): Promise<ReferenceData> {
-  return apiFetch<ReferenceData>("/records/reference");
+export async function fetchDemoSession(sessionId: string): Promise<DemoSession> {
+  return apiFetch<DemoSession>("/demo-sessions/current", {}, sessionId);
+}
+
+export async function fetchReferenceData(sessionId: string): Promise<ReferenceData> {
+  return apiFetch<ReferenceData>("/records/reference", {}, sessionId);
 }
 
 export async function submitVoiceWorkflow(audioBlob: Blob): Promise<WorkflowRun> {
@@ -100,8 +108,9 @@ export async function approveWorkflow(
   workflowId: string,
   idempotencyKey: string,
   approvedPlan: ProposedActionPlan,
-  expectedPlanVersion?: number,
-  expectedPlanHash?: string
+  expectedPlanVersion: number,
+  expectedPlanHash: string,
+  voiceReviewConfirmed = false
 ): Promise<ExecutionResult> {
   return apiFetch<ExecutionResult>(`/workflows/${workflowId}/approve`, {
     method: "POST",
@@ -110,6 +119,7 @@ export async function approveWorkflow(
       approved_plan: approvedPlan,
       expected_plan_version: expectedPlanVersion,
       expected_plan_hash: expectedPlanHash,
+      voice_review_confirmed: voiceReviewConfirmed,
     }),
   });
 }
@@ -121,25 +131,18 @@ export async function rejectWorkflow(workflowId: string, reason?: string): Promi
   });
 }
 
-export async function fetchDeliveries(): Promise<DeliveryRecord[]> {
-  return apiFetch<DeliveryRecord[]>("/records/deliveries");
+export async function fetchDeliveries(sessionId: string): Promise<DeliveryRecord[]> {
+  return apiFetch<DeliveryRecord[]>("/records/deliveries", {}, sessionId);
 }
 
-export async function fetchTasks(): Promise<FollowUpTask[]> {
-  return apiFetch<FollowUpTask[]>("/records/tasks");
+export async function fetchTasks(sessionId: string): Promise<FollowUpTask[]> {
+  return apiFetch<FollowUpTask[]>("/records/tasks", {}, sessionId);
 }
 
-export async function updateTaskStatus(taskId: string, status: TaskStatus): Promise<FollowUpTask> {
-  return apiFetch<FollowUpTask>(`/records/tasks/${taskId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status }),
-  });
+export async function fetchNotifications(sessionId: string): Promise<NotificationRecord[]> {
+  return apiFetch<NotificationRecord[]>("/records/notifications", {}, sessionId);
 }
 
-export async function fetchNotifications(): Promise<NotificationRecord[]> {
-  return apiFetch<NotificationRecord[]>("/records/notifications");
-}
-
-export async function fetchAuditLogs(): Promise<AuditLog[]> {
-  return apiFetch<AuditLog[]>("/records/audit-logs");
+export async function fetchAuditLogs(sessionId: string): Promise<AuditLog[]> {
+  return apiFetch<AuditLog[]>("/records/audit-logs", {}, sessionId);
 }

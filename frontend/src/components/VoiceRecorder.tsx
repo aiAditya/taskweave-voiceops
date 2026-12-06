@@ -13,12 +13,18 @@ export function VoiceRecorder({ busy, onSubmitVoice, onSubmitText }: Props) {
   const [textInput, setTextInput] = useState("");
   const [micError, setMicError] = useState<string | null>(null);
 
+  const mounted = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
+      const recorder = mediaRecorderRef.current;
+      if (recorder?.state === "recording") recorder.stop();
+      recorder?.stream.getTracks().forEach((track) => track.stop());
       if (timerRef.current) window.clearInterval(timerRef.current);
     };
   }, []);
@@ -27,6 +33,10 @@ export function VoiceRecorder({ busy, onSubmitVoice, onSubmitText }: Props) {
     setMicError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
         : MediaRecorder.isTypeSupported("audio/webm")
@@ -43,7 +53,7 @@ export function VoiceRecorder({ busy, onSubmitVoice, onSubmitText }: Props) {
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunksRef.current, { type: mimeType });
-        if (blob.size > 0) {
+        if (mounted.current && blob.size > 0) {
           onSubmitVoice(blob);
         }
       };

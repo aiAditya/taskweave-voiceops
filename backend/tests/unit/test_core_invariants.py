@@ -102,6 +102,18 @@ def client_and_repo():
     app.dependency_overrides.clear()
 
 
+
+def _approve(client, url, *, headers, json):
+    reviewed = client.get(url.removesuffix("/approve"), headers=headers)
+    assert reviewed.status_code == 200
+    revision = reviewed.json()
+    return client.post(url, headers=headers, json={
+        "expected_plan_version": revision["plan_version"],
+        "expected_plan_hash": revision["plan_hash"],
+        **json,
+    })
+
+
 def test_plan_approve_execute_and_idempotency(client_and_repo):
     client, _repo = client_and_repo
 
@@ -128,11 +140,16 @@ def test_plan_approve_execute_and_idempotency(client_and_repo):
     assert client.get("/api/v1/records/notifications", headers=headers).json() == []
 
     # 4. Approve & Execute
-    idem_key = str(uuid.uuid4())
-    app_res = client.post(
+    approval = {
+        "idempotency_key": str(uuid.uuid4()),
+        "expected_plan_version": wf["plan_version"],
+        "expected_plan_hash": wf["plan_hash"],
+        "voice_review_confirmed": True,
+    }
+    app_res = _approve(client,
         f"/api/v1/workflows/{wf_id}/approve",
         headers=headers,
-        json={"idempotency_key": idem_key},
+        json=approval,
     )
     assert app_res.status_code == 200
     exec_data = app_res.json()
@@ -141,10 +158,10 @@ def test_plan_approve_execute_and_idempotency(client_and_repo):
     assert exec_data["created_records"]["delivery_id"].startswith("del_")
 
     # 5. Idempotent replay with same key
-    replay_res = client.post(
+    replay_res = _approve(client,
         f"/api/v1/workflows/{wf_id}/approve",
         headers=headers,
-        json={"idempotency_key": idem_key},
+        json=approval,
     )
     assert replay_res.status_code == 200
     assert replay_res.json()["idempotent_replay"] is True
@@ -173,7 +190,7 @@ def test_session_isolation_and_referential_validation(client_and_repo):
     # Invalid assignee_id in edited plan is rejected deterministically (422)
     bad_plan = _valid_plan().model_dump(mode="json")
     bad_plan["follow_up_tasks"][0]["assignee_id"] = "tm_nonexistent"
-    bad_res = client.post(
+    bad_res = _approve(client,
         f"/api/v1/workflows/{wf_id}/approve",
         headers={"X-Demo-Session-Id": sid1},
         json={"idempotency_key": str(uuid.uuid4()), "approved_plan": bad_plan},
@@ -234,7 +251,7 @@ def test_duplicate_delivery_different_wording_warns_and_blocks(client_and_repo):
         headers=headers,
         json={"instruction": "Order ORD-1042 delivered to Acme, 2 pallets damaged, 8 accepted."},
     ).json()
-    assert client.post(
+    assert _approve(client,
         f"/api/v1/workflows/{wf1['workflow_id']}/approve",
         headers=headers,
         json={"idempotency_key": str(uuid.uuid4())},
@@ -249,13 +266,14 @@ def test_duplicate_delivery_different_wording_warns_and_blocks(client_and_repo):
     assert any("POSSIBLE DUPLICATE" in w for w in wf2["validation_warnings"])
 
     # 3. Approval is blocked deterministically (409) with zero extra records created
-    dup_res = client.post(
+    dup_res = _approve(client,
         f"/api/v1/workflows/{wf2['workflow_id']}/approve",
         headers=headers,
         json={"idempotency_key": str(uuid.uuid4())},
     )
     assert dup_res.status_code == 409
-    assert dup_res.json()["error"]["code"] == "DUPLICATE_DELIVERY_DETECTED"
+    # Planning, approval, and a racing commit share the canonical conflict code.
+    assert dup_res.json()["error"]["code"] == "DUPLICATE_DELIVERY"
     assert len(client.get("/api/v1/records/deliveries", headers=headers).json()) == 1
     assert len(client.get("/api/v1/records/tasks", headers=headers).json()) == 1
     assert len(client.get("/api/v1/records/notifications", headers=headers).json()) == 1
@@ -264,7 +282,9 @@ def test_duplicate_delivery_different_wording_warns_and_blocks(client_and_repo):
 
 def test_concurrent_approvals_only_one_commits():
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
     from app.domain.exceptions import DuplicateDeliveryError
+    from app.modules.validation.service import compute_plan_hash
     from app.domain.models import InputType, WorkflowRun, WorkflowStatus
     from datetime import datetime, timezone
 
@@ -280,8 +300,10 @@ def test_concurrent_approvals_only_one_commits():
             workflow_id="wf_conc_1",
             status=WorkflowStatus.AWAITING_APPROVAL,
             input_type=InputType.TEXT,
-            transcript="ORD-1042 8/10 damaged",
+            transcript="ORD-1042 delivered 8 of 10 pallets, 2 damaged",
+            raw_instruction="ORD-1042 delivered 8 of 10 pallets, 2 damaged",
             proposed_plan=plan,
+            plan_hash=compute_plan_hash(plan),
             created_at=now,
         ),
     )
@@ -291,17 +313,23 @@ def test_concurrent_approvals_only_one_commits():
             workflow_id="wf_conc_2",
             status=WorkflowStatus.AWAITING_APPROVAL,
             input_type=InputType.TEXT,
-            transcript="Acme 1042 2 pallets broken",
+            transcript="Acme ORD-1042 accepted 8 pallets, 2 pallets damaged",
+            raw_instruction="Acme ORD-1042 accepted 8 pallets, 2 pallets damaged",
             proposed_plan=plan,
+            plan_hash=compute_plan_hash(plan),
             created_at=now,
         ),
     )
 
+    barrier = Barrier(2)
+
     def _approve(wf_id: str):
+        barrier.wait(timeout=5)
         return exec_service.execute_approved_plan(
             session_id=session.session_id,
             workflow_id=wf_id,
             idempotency_key=str(uuid.uuid4()),
+            expected_plan_version=1, expected_plan_hash=compute_plan_hash(plan),
         )
 
     outcomes = []
@@ -330,9 +358,9 @@ def test_legitimate_subsequent_partial_and_replacement_deliveries(client_and_rep
     wf1 = client.post(
         "/api/v1/workflows/text",
         headers=headers,
-        json={"instruction": "ORD-1042 8/10 damaged"},
+        json={"instruction": "ORD-1042 delivered 8 of 10 pallets, 2 damaged"},
     ).json()
-    assert client.post(
+    assert _approve(client,
         f"/api/v1/workflows/{wf1['workflow_id']}/approve",
         headers=headers,
         json={"idempotency_key": str(uuid.uuid4())},
@@ -354,7 +382,7 @@ def test_legitimate_subsequent_partial_and_replacement_deliveries(client_and_rep
             "notes": "Replacement 2 pallets delivered.",
         }
     )
-    rep_res = client.post(
+    rep_res = _approve(client,
         f"/api/v1/workflows/{wf2['workflow_id']}/approve",
         headers=headers,
         json={"idempotency_key": str(uuid.uuid4()), "approved_plan": replacement_plan},

@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   approveWorkflow,
   clarifyWorkflow,
   ensureDemoSession,
   fetchAuditLogs,
   fetchDeliveries,
+  fetchDemoSession,
+  getStoredSessionId,
   fetchNotifications,
   fetchReferenceData,
   fetchTasks,
   rejectWorkflow,
   resetDemoSession,
+  setStoredSessionId,
   submitTextWorkflow,
   submitVoiceWorkflow,
-  updateTaskStatus,
 } from "./api/client";
 import { DemoSessionBar } from "./components/DemoSessionBar";
 import { PlanReviewCard } from "./components/PlanReviewCard";
@@ -26,11 +28,13 @@ import {
   NotificationRecord,
   ProposedActionPlan,
   ReferenceData,
-  TaskStatus,
   WorkflowRun,
 } from "./types/workflow";
 
 export function App() {
+  const sessionGeneration = useRef(0);
+  const resetInFlight = useRef(false);
+  const approvalAttempt = useRef<{ request: string; key: string } | null>(null);
   const [session, setSession] = useState<DemoSession | null>(null);
   const [reference, setReference] = useState<ReferenceData | null>(null);
   const [activeWorkflow, setActiveWorkflow] = useState<WorkflowRun | null>(null);
@@ -42,15 +46,16 @@ export function App() {
   const [resetting, setResetting] = useState(false);
   const [banner, setBanner] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
-  const refreshAll = useCallback(async () => {
-    const sess = await ensureDemoSession();
-    const [ref, dels, tks, notifs, auds] = await Promise.all([
-      fetchReferenceData(),
-      fetchDeliveries(),
-      fetchTasks(),
-      fetchNotifications(),
-      fetchAuditLogs(),
+  const refreshAll = useCallback(async (sessionId: string, generation: number) => {
+    const [sess, ref, dels, tks, notifs, auds] = await Promise.all([
+      fetchDemoSession(sessionId),
+      fetchReferenceData(sessionId),
+      fetchDeliveries(sessionId),
+      fetchTasks(sessionId),
+      fetchNotifications(sessionId),
+      fetchAuditLogs(sessionId),
     ]);
+    if (generation !== sessionGeneration.current || sessionId !== getStoredSessionId()) return;
     setSession(sess);
     setReference(ref);
     setDeliveries(dels);
@@ -60,115 +65,113 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    refreshAll().catch((err) => {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed to initialize demo session." });
-    });
+    const generation = sessionGeneration.current;
+    ensureDemoSession()
+      .then((sess) => refreshAll(sess.session_id, generation))
+      .catch((err: unknown) => {
+        if (generation === sessionGeneration.current) {
+          setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed to initialize demo session." });
+        }
+      });
   }, [refreshAll]);
 
-  async function handleVoice(blob: Blob) {
+  async function runOperation(
+    action: (isCurrent: () => boolean) => Promise<void>,
+    fallback: string,
+  ) {
+    const sessionId = session?.session_id;
+    if (!sessionId || sessionId !== getStoredSessionId() || resetInFlight.current) return;
+    const generation = sessionGeneration.current;
+    const isCurrent = () => generation === sessionGeneration.current && sessionId === getStoredSessionId();
     setBusy(true);
     setBanner(null);
-    setActiveWorkflow(null);
     try {
-      const wf = await submitVoiceWorkflow(blob);
-      setActiveWorkflow(wf);
-      await refreshAll();
+      await action(isCurrent);
+      if (isCurrent()) await refreshAll(sessionId, generation);
     } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Voice planning failed." });
+      if (isCurrent()) setBanner({ type: "error", text: err instanceof Error ? err.message : fallback });
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
 
-  async function handleText(instruction: string) {
-    setBusy(true);
-    setBanner(null);
-    setActiveWorkflow(null);
-    try {
-      const wf = await submitTextWorkflow(instruction);
-      setActiveWorkflow(wf);
-      await refreshAll();
-    } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Text planning failed." });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleClarify(workflowId: string, text: string) {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const wf = await clarifyWorkflow(workflowId, text);
-      setActiveWorkflow(wf);
-      await refreshAll();
-    } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Clarification failed." });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApprove(workflowId: string, editedPlan: ProposedActionPlan) {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const idemKey = crypto.randomUUID();
-      const res = await approveWorkflow(
-        workflowId,
-        idemKey,
-        editedPlan,
-        activeWorkflow?.plan_version,
-        activeWorkflow?.plan_hash
-      );
+  function handleVoice(blob: Blob) {
+    return runOperation(async (isCurrent) => {
       setActiveWorkflow(null);
-      await refreshAll();
-      setBanner({
-        type: "success",
-        text: `Executed workflow ${res.workflow_id}: committed ${res.created_records.delivery_id ? "1 delivery, " : ""}${res.created_records.task_ids.length} task(s), and ${res.created_records.notification_ids.length} alert(s).`,
-      });
-    } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Execution failed." });
-    } finally {
-      setBusy(false);
-    }
+      const workflow = await submitVoiceWorkflow(blob);
+      if (isCurrent()) setActiveWorkflow(workflow);
+    }, "Voice planning failed.");
   }
 
-  async function handleReject(workflowId: string) {
-    setBusy(true);
-    setBanner(null);
-    try {
+  function handleText(instruction: string) {
+    return runOperation(async (isCurrent) => {
+      setActiveWorkflow(null);
+      const workflow = await submitTextWorkflow(instruction);
+      if (isCurrent()) setActiveWorkflow(workflow);
+    }, "Text planning failed.");
+  }
+
+  function handleClarify(workflowId: string, text: string) {
+    return runOperation(async (isCurrent) => {
+      const workflow = await clarifyWorkflow(workflowId, text);
+      if (isCurrent()) setActiveWorkflow(workflow);
+    }, "Clarification failed.");
+  }
+
+  function handleApprove(
+    workflowId: string, editedPlan: ProposedActionPlan, voiceReviewConfirmed: boolean
+  ) {
+    if (activeWorkflow?.workflow_id !== workflowId) return;
+    const { plan_version: version, plan_hash: hash } = activeWorkflow;
+    return runOperation(async (isCurrent) => {
+      const request = JSON.stringify([workflowId, version, hash, editedPlan, voiceReviewConfirmed]);
+      if (approvalAttempt.current?.request !== request) {
+        approvalAttempt.current = { request, key: crypto.randomUUID() };
+      }
+      const result = await approveWorkflow(
+        workflowId, approvalAttempt.current.key, editedPlan, version, hash, voiceReviewConfirmed
+      );
+      if (!isCurrent()) return;
+      approvalAttempt.current = null;
+      setActiveWorkflow(null);
+      setBanner({ type: "success", text: `Executed workflow ${result.workflow_id}.` });
+    }, "Execution failed.");
+  }
+
+  function handleReject(workflowId: string) {
+    return runOperation(async (isCurrent) => {
       await rejectWorkflow(workflowId, "Rejected by operator");
+      if (!isCurrent()) return;
       setActiveWorkflow(null);
       setBanner({ type: "success", text: `Workflow ${workflowId} rejected. Zero records written.` });
-    } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Reject failed." });
-    } finally {
-      setBusy(false);
-    }
+    }, "Reject failed.");
   }
 
   async function handleReset() {
+    if (!session || resetInFlight.current) return;
+    resetInFlight.current = true;
+    const generation = ++sessionGeneration.current;
     setResetting(true);
+    setBusy(false);
     setBanner(null);
     try {
-      await resetDemoSession();
+      const replacement = await resetDemoSession(session.session_id);
+      setStoredSessionId(replacement.session_id);
+      approvalAttempt.current = null;
+      setSession(replacement);
       setActiveWorkflow(null);
-      await refreshAll();
-      setBanner({ type: "success", text: "Demo session reset with fresh synthetic enterprise data." });
+      setReference(null);
+      setDeliveries([]);
+      setTasks([]);
+      setNotifications([]);
+      setAuditLogs([]);
+      await refreshAll(replacement.session_id, generation);
+      setBanner({ type: "success", text: "Started a fresh demo session." });
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Reset failed." });
     } finally {
       setResetting(false);
-    }
-  }
-
-  async function handleToggleTask(taskId: string, status: TaskStatus) {
-    try {
-      await updateTaskStatus(taskId, status);
-      setTasks(await fetchTasks());
-    } catch (err) {
-      setBanner({ type: "error", text: err instanceof Error ? err.message : "Task update failed." });
+      resetInFlight.current = false;
     }
   }
 
@@ -179,7 +182,7 @@ export function App() {
         resetting={resetting}
         onReset={handleReset}
         onRunSample={handleText}
-        busy={busy}
+        busy={busy || resetting || !session}
       />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6">
@@ -195,13 +198,13 @@ export function App() {
           </div>
         )}
 
-        <VoiceRecorder busy={busy} onSubmitVoice={handleVoice} onSubmitText={handleText} />
+        <VoiceRecorder key={session?.session_id} busy={busy || resetting || !session} onSubmitVoice={handleVoice} onSubmitText={handleText} />
 
         {activeWorkflow && (
           <PlanReviewCard
             workflow={activeWorkflow}
             reference={reference}
-            busy={busy}
+            busy={busy || resetting}
             onApprove={handleApprove}
             onReject={handleReject}
             onClarify={handleClarify}
@@ -214,7 +217,6 @@ export function App() {
           notifications={notifications}
           auditLogs={auditLogs}
           reference={reference}
-          onToggleTask={handleToggleTask}
         />
 
         {reference && (
