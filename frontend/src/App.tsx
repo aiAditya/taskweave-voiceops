@@ -68,6 +68,7 @@ export function App() {
 
   const sessionGeneration = useRef(0);
   const voiceRequest = useRef<AbortController | null>(null);
+  const [recorderRevision, setRecorderRevision] = useState(0);
   const [voiceStage, setVoiceStage] = useState<"uploading" | "processing" | null>(null);
   const [voiceTimes, setVoiceTimes] = useState<{
     workflowId: string; recordingMs: number; uploadMs: number | null; requestMs: number; clip: Blob;
@@ -119,6 +120,7 @@ export function App() {
   async function runOperation(
     action: (isCurrent: () => boolean) => Promise<void>,
     fallback: string,
+    refreshRecords = true,
   ) {
     const sessionId = session?.session_id;
     if (!sessionId || sessionId !== getStoredSessionId() || resetInFlight.current) return false;
@@ -128,7 +130,7 @@ export function App() {
     setBanner(null);
     try {
       await action(isCurrent);
-      if (isCurrent()) await refreshAll(sessionId, generation);
+      if (refreshRecords && isCurrent()) await refreshAll(sessionId, generation);
       return isCurrent();
     } catch (err) {
       if (isCurrent()) setBanner({ type: "error", text: err instanceof Error ? err.message : fallback });
@@ -140,6 +142,7 @@ export function App() {
 
   async function handleVoice(clip: VoiceClip, clarification?: WorkflowRun): Promise<boolean> {
     if (!session || voiceRequest.current) return false;
+    const sessionId = session.session_id;
     const controller = new AbortController();
     voiceRequest.current = controller;
     let receivedPlan = false;
@@ -147,7 +150,7 @@ export function App() {
       await runOperation(async (isCurrent) => {
         setVoiceStage("uploading");
         if (!clarification) setActiveWorkflow(null);
-        const result = await submitVoiceWorkflow(clip.blob, session.session_id, () => {
+        const result = await submitVoiceWorkflow(clip.blob, sessionId, () => {
           if (isCurrent()) setVoiceStage("processing");
         }, controller.signal, clarification);
         if (!isCurrent()) return;
@@ -162,7 +165,11 @@ export function App() {
         ) ? result.workflow : current);
         setVoiceStage(null);
         receivedPlan = true;
-      }, "Voice planning failed.");
+        void fetchDemoSession(sessionId).then((updated) => {
+          if (isCurrent()) setSession((current) =>
+            current && updated.workflows_used >= current.workflows_used ? updated : current);
+        }).catch(() => { /* The next refresh will update the quota display. */ });
+      }, "Voice planning failed.", false);
       return receivedPlan && !controller.signal.aborted;
     } finally {
       if (voiceRequest.current === controller) {
@@ -192,6 +199,13 @@ export function App() {
     }, "Clarification failed.");
   }
 
+  function clearReviewedWorkflow() {
+    setActiveWorkflow(null);
+    setVoiceTimes(null);
+    setVoiceStage(null);
+    setRecorderRevision((revision) => revision + 1);
+  }
+
   function handleApprove(
     workflowId: string, editedPlan: ProposedActionPlan, voiceReviewConfirmed: boolean
   ) {
@@ -207,7 +221,7 @@ export function App() {
       );
       if (!isCurrent()) return;
       approvalAttempt.current = null;
-      setActiveWorkflow(null);
+      clearReviewedWorkflow();
       const timing = result.approval_ms == null ? "" : " Approval processing: " + result.approval_ms + " ms.";
       setBanner({ type: "success", text: "Executed workflow " + result.workflow_id + "." + timing });
     }, "Execution failed.");
@@ -217,7 +231,7 @@ export function App() {
     return runOperation(async (isCurrent) => {
       await rejectWorkflow(workflowId, "Rejected by operator");
       if (!isCurrent()) return;
-      setActiveWorkflow(null);
+      clearReviewedWorkflow();
       setBanner({ type: "success", text: `Workflow ${workflowId} rejected. Zero records written.` });
     }, "Reject failed.");
   }
@@ -312,7 +326,7 @@ export function App() {
           : view === "voice" ? (
             <div className={"grid min-w-0 items-start gap-6 " + (!activeWorkflow ? "xl:grid-cols-[minmax(0,1fr)_minmax(0,300px)]" : "")}>
               <div className="min-w-0 space-y-5">
-                {!needsClarification && <VoiceRecorder key={session.session_id} busy={disabled}
+                {!needsClarification && <VoiceRecorder key={session.session_id + ":" + recorderRevision} busy={disabled}
                   uploadStage={voiceStage} onSubmitVoice={handleVoice} onSubmitText={handleText} />}
                 {activeWorkflow && (
                   <PlanReviewCard

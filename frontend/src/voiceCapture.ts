@@ -1,6 +1,6 @@
 export const MAX_RECORDING_MS = 60_000;
 export const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
-export const DEFAULT_SILENCE_MS = 2_000;
+export const DEFAULT_SILENCE_MS = 1_500;
 export const DEFAULT_SPEECH_LEVEL = 0.018;
 
 const MONITOR_INTERVAL_MS = 40;
@@ -125,8 +125,10 @@ function openAudioMonitor(stream: MediaStream): AudioMonitor | null {
 const browserEnvironment: CaptureEnvironment = {
   supported: () => typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder !== "undefined",
   supportsType: (type) => typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(type),
-  openMicrophone: () => navigator.mediaDevices.getUserMedia({ audio: true }),
-  makeRecorder: (stream, mimeType) => new MediaRecorder(stream, mimeType ? { mimeType } : undefined),
+  openMicrophone: () => navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  }),
+  makeRecorder: (stream, mimeType) => new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 48_000 }),
   monitor: openAudioMonitor,
   now: () => performance.now(),
   every: (callback, interval) => window.setInterval(callback, interval),

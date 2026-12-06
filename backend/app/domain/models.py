@@ -213,6 +213,11 @@ class WorkflowRun(BaseModel):
 
 
     @property
+    def operator_reports(self) -> tuple[str, ...]:
+        original = self.transcript if self.input_type == InputType.VOICE else self.raw_instruction or ""
+        return (original, *self.clarifications)
+
+    @property
     def order_authority(self) -> tuple[list[str], bool]:
         for clarification in reversed(self.clarifications):
             references = order_references(clarification, clarification=True)

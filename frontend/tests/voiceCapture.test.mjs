@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/voiceCapture.ts", import.meta.url)
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 });
-const { VoiceCapture, SpeechGate, RecordingAnalysis, MAX_RECORDING_MS, MAX_AUDIO_BYTES } = await import(
+const { VoiceCapture, SpeechGate, RecordingAnalysis, MAX_RECORDING_MS, MAX_AUDIO_BYTES, DEFAULT_SILENCE_MS } = await import(
   "data:text/javascript;base64," + Buffer.from(outputText).toString("base64")
 );
 
@@ -220,4 +220,13 @@ test("unmonitored and empty audio cannot be analyzed automatically", async () =>
   const callback = () => { assert.fail("Unexpected analysis"); };
   assert.equal(await analysis.submit({ blob: new Blob(["noise"]), recordingMs: 20 }, false, false, callback), false);
   assert.equal(await analysis.submit({ blob: new Blob(), recordingMs: 20 }, true, false, callback), false);
+});
+
+test("the faster default silence window still starts only after confirmed speech", () => {
+  const gate = new SpeechGate({ ...defaults, silenceMs: DEFAULT_SILENCE_MS });
+  for (let time = 0; time < 240; time += 40) assert.equal(gate.observe(0.004, time), false);
+  for (let time = 240; time <= 440; time += 40) gate.observe(time % 80 === 0 ? 0.12 : 0.07, time);
+  assert.equal(gate.speechDetected, true);
+  assert.equal(gate.observe(0.004, 1939), false);
+  assert.equal(gate.observe(0.004, 1940), true);
 });

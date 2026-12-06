@@ -58,6 +58,11 @@ SLACK_MODE=live bash scripts/deploy_smoke_cloud_shell.sh
 
 The script configures secret-backed environment variables, enforces restricted smoke IAM and checks that an anonymous health request is denied. Keep the production service in simulated mode. Run the script without `SLACK_MODE=live` to disable live dispatch on a subsequent smoke deployment.
 
+In the restricted live service, new mandatory manager escalations default to Slack when
+the report leaves the channel unspecified. An explicit in-app, email, or Slack request
+takes precedence. The review screen shows the channel before approval. Existing approved
+in-app alerts keep their original channel.
+
 ## Browser dispatch
 
 On the authenticated smoke service, approve a plan with a Slack notification, then open **Integrations**. Connect

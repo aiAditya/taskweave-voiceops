@@ -154,10 +154,12 @@ def build_read_only_tools(
         customer_tier: str | None = None,
         order_id: str | None = None,
         delivered_quantity: int | None = None,
+        temperature_exception: bool = False,
     ) -> dict[str, Any]:
         """Retrieve the SOP and eligible escalation recipients for a grounded order.
 
         Pass order_id, delivered_quantity and condition for a proposed delivery.
+        Set temperature_exception only if the report explicitly describes a temperature exception.
         Without an order, the discrepancy and tier describe a generic policy only.
         """
         t0 = time.perf_counter()
@@ -184,7 +186,7 @@ def build_read_only_tools(
                 )
                 candidates = escalation_recipients(customer, session_members())
         if order_id is None or (customer is not None and delivered_quantity is not None and delivered_quantity >= 0):
-            policy = delivery_policy(discrepancy_quantity or 0, cond, tier)
+            policy = delivery_policy(discrepancy_quantity or 0, cond, tier, temperature_exception=temperature_exception)
             result = {
                 "resolved": order_id is not None,
                 "requires_manager_escalation": policy.requires_escalation,

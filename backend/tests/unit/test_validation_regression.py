@@ -1679,3 +1679,22 @@ def test_1043_tomorrow_followup_corrects_generic_replacement_draft():
         assert repo.list_tasks(sid) == []
     finally:
         app.dependency_overrides.clear()
+
+
+def test_unclear_initial_audio_requires_clarification_even_with_matching_order_and_quantity():
+    client, repo = _setup_client(
+        lambda *_: _make_plan(transcript="ORD-1042 delivered 8 pallets. Notify [unclear].")
+    )
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/voice", headers=headers,
+                               files={"audio": ("clip.webm", b"mock-audio", "audio/webm")}).json()
+        assert workflow["status"] == "NEEDS_CLARIFICATION"
+        assert any("recording was unclear" in question for question in workflow["clarification_questions"])
+        response = _approve(client, f"/api/v1/workflows/{workflow['workflow_id']}/approve",
+                            headers=headers, json={"idempotency_key": "unclear-audio", "voice_review_confirmed": True})
+        assert response.status_code == 409
+        assert repo.list_deliveries(sid) == []
+    finally:
+        app.dependency_overrides.clear()

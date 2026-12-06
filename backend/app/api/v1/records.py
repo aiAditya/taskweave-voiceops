@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 
+from app.config import settings
 from app.dependencies import get_repository, require_session_id
 from app.domain.models import (
     AuditLog,
@@ -21,6 +22,7 @@ def get_reference_data(
         "customers": repo.list_customers(session_id),
         "orders": repo.list_orders(session_id),
         "team_members": repo.list_team_members(session_id),
+        "slack_live_enabled": settings.slack_live_enabled,
     }
 
 

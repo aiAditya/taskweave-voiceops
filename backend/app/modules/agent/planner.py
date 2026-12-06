@@ -32,7 +32,8 @@ CRITICAL RULES:
 10. For a clean delivery, leave notifications empty unless explicitly requested or required by policy. Never emit a placeholder notification with an empty recipient. When a requested recipient cannot be resolved, ask for clarification.
 11. Produce business record titles, descriptions, notes and notifications in English. Interpret English, Hindi, Marathi, Kannada, Telugu and code-mixed number words or digits. Distinguish expected, actually delivered, damaged, returned and remaining counts. Preserve the authoritative order code and units from lookup and the reported quantities and condition. Ask for clarification instead of choosing between interpretations.
 12. Preserve the operator-requested follow-up and timing. A remaining shipment promised tomorrow needs a task to verify the remaining shipment tomorrow. Policy recommendations are guidance. Do not replace an explicit delivery follow-up with replacement or credit review. Add a separate policy task only when required.
-13. Output ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
+13. Preserve explicit notification channel requests in the original report or latest clarification. Use IN_APP_ALERT for in-app, EMAIL_SIMULATED for email, and SLACK_SIMULATED for Slack. When no channel is requested, the server chooses the escalation channel. Ask which channel to use if the request is ambiguous. Pass temperature_exception to check_delivery_policy if the report explicitly describes one. A reported temperature exception warrants a manager escalation even when received in full.
+14. Output ONLY a valid JSON object matching this exact schema (no markdown fences, no extra prose):
 {
   "transcript": "verbatim original-language transcript or original typed report",
   "detected_languages": ["en" | "hi" | "mr" | "kn" | "te" | "und"],
@@ -221,6 +222,8 @@ class AdkPlanningAgent:
     ) -> tuple[ProposedActionPlan, list[ToolTraceEntry]]:
         prompt = (
             "Transcribe the audio verbatim in the language or mixture actually spoken. "
+            "Listen for every digit of spoken order references and distinguish delivered, expected, "
+            "damaged, and remaining counts. Mark uncertain words or digits as [unclear] instead of guessing. "
             "Detect the spoken languages. Ground order identifiers, amounts and applicable policies "
             "with your read-only tools. Return normalized English business records and the original "
             "transcript in the ProposedActionPlan JSON. Ask for clarification if order or quantity is unclear."

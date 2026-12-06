@@ -36,7 +36,7 @@ def start_slack_workflow():
     sid = client.post("/api/v1/demo-sessions").json()["session_id"]
     headers = {"X-Demo-Session-Id": sid}
     workflow = client.post("/api/v1/workflows/text", headers=headers,
-                           json={"instruction": "ORD-1042 delivered 8 pallets, 2 damaged."}).json()
+                           json={"instruction": "ORD-1042 delivered 8 pallets, 2 damaged. Notify Sarah via Slack."}).json()
     assert workflow["status"] == "AWAITING_APPROVAL"
     path = f"/api/v1/workflows/{workflow['workflow_id']}"
     body = {
@@ -322,5 +322,118 @@ def test_browser_operator_session_scope_csrf_expiration_and_disconnect(slack_set
         monkeypatch.setattr(settings, "slack_mode", "simulated")
         assert client.get(session_route, headers=headers).json() == {"available": False, "csrf_token": None}
         assert client.post(session_route, headers=authorization).status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    ("scenario", "live", "channel_request", "proposed_channel", "record_channel"),
+    [
+        ("damaged", True, "", "SLACK_SIMULATED", "SLACK"),
+        ("damaged", False, "", "IN_APP_ALERT", "IN_APP_ALERT"),
+        ("partial", True, "", "SLACK_SIMULATED", "SLACK"),
+        ("temperature", True, "", "SLACK_SIMULATED", "SLACK"),
+        ("temperature_existing_alert", True, "", "SLACK_SIMULATED", "SLACK"),
+        ("temperature", False, "", "IN_APP_ALERT", "IN_APP_ALERT"),
+        ("clean", True, "No temperature warning.", None, None),
+        ("damaged", True, "Use an in-app alert.", "IN_APP_ALERT", "IN_APP_ALERT"),
+        ("damaged", True, "Notify Sarah by email instead of Slack.", "EMAIL_SIMULATED", "EMAIL_SIMULATED"),
+        ("damaged", True, "Do not use Slack.", "IN_APP_ALERT", "IN_APP_ALERT"),
+        ("damaged", True, "Notify Sarah via Slack.", "SLACK_SIMULATED", "SLACK"),
+        ("damaged", False, "Notify Sarah via Slack.", "SLACK_SIMULATED", "SLACK_SIMULATED"),
+    ],
+)
+def test_escalation_channel_is_reviewable_and_approval_only_queues_live_slack(
+    slack_settings, monkeypatch, scenario, live, channel_request, proposed_channel, record_channel,
+):
+    if not live:
+        monkeypatch.setattr(settings, "slack_mode", "simulated")
+    posted = []
+    install_provider(monkeypatch, lambda message: posted.append(message) or slack.DeliveryOutcome(OutboxStatus.SENT))
+
+    if scenario.startswith("temperature"):
+        report = "ORD-1044 delivered 6 thermal containers. One showed a temperature warning."
+        order = dict(order_id="ord_1044", order_code="ORD-1044", customer_id="cust_bluewave",
+                     customer_name="BlueWave Pharma", expected_quantity=6, delivered_quantity=6,
+                     condition="GOOD", with_notification=scenario == "temperature_existing_alert",
+                     recipient_id="tm_priya")
+    elif scenario == "clean":
+        report = "ORD-1042 delivered 10 pallets in good condition."
+        order = dict(condition="GOOD", delivered_quantity=10, with_notification=False)
+    elif scenario == "partial":
+        report = "ORD-1042 delivered 8 pallets in good condition."
+        order = dict(condition="GOOD", with_notification=False)
+    else:
+        report = "ORD-1042 delivered 8 pallets, 2 damaged."
+        order = {}
+
+    # A rewritten transcript is not authoritative for typed channel requests.
+    client, repo = _setup_client(lambda _sid, _text: _make_plan(transcript=report + " Notify via Slack.", **order))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers,
+                               json={"instruction": f"{report} {channel_request}".strip()}).json()
+        assert workflow["status"] == "AWAITING_APPROVAL", workflow
+        notices = workflow["proposed_plan"]["notifications"]
+        assert [notice["channel"] for notice in notices] == ([proposed_channel] if proposed_channel else [])
+        assert repo.list_notifications(sid) == []
+
+        path = f"/api/v1/workflows/{workflow['workflow_id']}"
+        body = {
+            "idempotency_key": "channel-routing-regression",
+            "expected_plan_version": workflow["plan_version"],
+            "expected_plan_hash": workflow["plan_hash"],
+        }
+        response = client.post(path + "/approve", headers=headers, json=body)
+        assert response.status_code == 200, response.json()
+        replay = client.post(path + "/approve", headers=headers, json=body)
+        assert replay.json()["idempotent_replay"]
+        assert posted == []
+        records = client.get("/api/v1/records/notifications", headers=headers).json()
+        assert [record["channel"] for record in records] == ([record_channel] if record_channel else [])
+        if records:
+            record = records[0]
+            assert record["status"] == ("PENDING" if record_channel == "SLACK" else "SENT_SIMULATED")
+            dispatch = path + f"/notifications/{record['notification_id']}/dispatch"
+            if record_channel == "SLACK":
+                assert client.post(dispatch, headers=headers).status_code == 403
+                response = client.post(dispatch, headers={**headers, "X-Slack-Operator-Token": OPERATOR})
+                assert response.json()["status"] == "SENT"
+                assert len(posted) == 1
+            else:
+                response = client.post(dispatch, headers={**headers, "X-Slack-Operator-Token": OPERATOR})
+                assert response.status_code == 404
+                assert posted == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_channel_correction_and_review_override_survive_approval(slack_settings):
+    client, repo = _setup_client(lambda _sid, _text: _make_plan(transcript="ORD-1042 delivered 8 pallets. Send via Slack."))
+    try:
+        sid = client.post("/api/v1/demo-sessions").json()["session_id"]
+        headers = {"X-Demo-Session-Id": sid}
+        workflow = client.post("/api/v1/workflows/text", headers=headers, json={
+            "instruction": "ORD-1042 delivered 8 pallets, 2 damaged. Notify Sarah via Slack.",
+        }).json()
+        assert workflow["proposed_plan"]["notifications"][0]["channel"] == "SLACK_SIMULATED"
+        path = f"/api/v1/workflows/{workflow['workflow_id']}"
+        corrected = client.post(path + "/clarify", headers=headers, json={
+            "clarification_text": "Use an in-app alert instead of Slack.",
+            "expected_plan_version": workflow["plan_version"],
+            "expected_plan_hash": workflow["plan_hash"],
+        }).json()
+        assert corrected["proposed_plan"]["notifications"][0]["channel"] == "IN_APP_ALERT"
+        reviewed = corrected["proposed_plan"]
+        reviewed["notifications"][0]["channel"] = "EMAIL_SIMULATED"
+        result = client.post(path + "/approve", headers=headers, json={
+            "approved_plan": reviewed,
+            "expected_plan_version": corrected["plan_version"],
+            "expected_plan_hash": corrected["plan_hash"],
+            "idempotency_key": "channel-review-override",
+        })
+        assert result.status_code == 200, result.json()
+        assert [record.channel for record in repo.list_notifications(sid)] == [NotificationChannel.EMAIL_SIMULATED]
     finally:
         app.dependency_overrides.clear()

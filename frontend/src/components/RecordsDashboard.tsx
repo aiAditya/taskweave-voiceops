@@ -61,7 +61,7 @@ export function Overview({ deliveries, tasks, notifications, auditLogs, onVoice 
   </div>;
 }
 
-type Row = { id: string; title: string; detail: string; status: string; timestamp: string; extra?: string };
+type Row = { id: string; title: string; detail: string; status: string; timestamp: string; extra?: string; pendingSlack?: boolean };
 
 function stamp(value: string) { return new Date(value).toLocaleString(); }
 
@@ -85,7 +85,11 @@ export function RecordViewPanel({
     })),
     notifications: notifications.map((n) => ({
       id: n.notification_id, title: n.subject, status: n.status, timestamp: n.created_at,
-      detail: [orders.get(n.workflow_id), n.channel === "SLACK" ? "Slack channel" : n.channel,
+      pendingSlack: n.channel === "SLACK" && n.status === "PENDING",
+      detail: [orders.get(n.workflow_id), {
+        SLACK: "Slack channel", SLACK_SIMULATED: "Slack (simulated)",
+        EMAIL_SIMULATED: "Email (simulated)", IN_APP_ALERT: "In-app alert",
+      }[n.channel],
         "Plan recipient: " + (people.get(n.recipient_id) ?? n.recipient_id), n.severity].filter(Boolean).join(" · "),
       extra: n.message,
     })),
@@ -117,6 +121,7 @@ export function RecordViewPanel({
         <p className="mt-1 text-sm text-slate-300">{row.detail}</p>
         {row.extra && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-400">{row.extra}</p>}
         <time className="mt-2 block text-xs text-slate-400" dateTime={row.timestamp}>{stamp(row.timestamp)}</time>
+        {row.pendingSlack && <a href="#integrations" className="secondary-action mt-3">Open Slack Integrations</a>}
       </li>)}</ul>}
   </section>;
 }
@@ -242,7 +247,7 @@ export function SlackOperatorPanel({ sessionId, notifications, disabled, onDispa
       ) : authorization && <p className="text-sm text-slate-400">Slack delivery is simulated in this environment.</p>}
     </div>
     {feedback && <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "mt-3 text-rose-300" : "mt-3 text-slate-200"}>{feedback.text}</p>}
-    {!live.length && <p className="mt-4 rounded-xl border border-dashed border-slate-700 p-4 text-sm text-slate-400">No live Slack notifications in this session.</p>}
+    {!live.length && <p className="mt-4 rounded-xl border border-dashed border-slate-700 p-4 text-sm text-slate-400">No Slack notifications are queued for this session. Approved Slack alerts appear here in live mode and require an operator to send them.</p>}
     <div className="mt-4 space-y-3">{live.map((notice) => <article key={notice.notification_id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
       <div className="flex flex-wrap justify-between gap-2"><h3 className="font-semibold">{notice.subject}</h3>
         <Status value={active === notice.notification_id || (notice.sending_since && Date.now() - Date.parse(notice.sending_since) < 45_000)

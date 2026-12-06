@@ -51,10 +51,16 @@ export function PlanReviewCard({
   const legacyTextPlan = workflow.input_type === "TEXT" && workflow.raw_instruction === null;
   const reviewRevision = JSON.stringify([sessionId, workflowId, version, hash, plan]);
   const validationKey = JSON.stringify([reviewRevision, validationAttempt]);
-  const currentValidation = validation?.key === validationKey ? validation : null;
+  const initialVoiceValidation = (workflow.input_type === "VOICE" || workflow.voice_clarification_received)
+    && validationAttempt === 0 && status === "AWAITING_APPROVAL" ? workflow.validation_result : null;
+  const currentValidation = validation?.key === validationKey
+    ? validation
+    : initialVoiceValidation && plan
+      ? { result: { normalized_plan: plan, validation_result: initialVoiceValidation }, error: undefined }
+      : null;
 
   useEffect(() => {
-    if (status !== "AWAITING_APPROVAL" || !plan || legacyTextPlan) return;
+    if (status !== "AWAITING_APPROVAL" || !plan || legacyTextPlan || initialVoiceValidation) return;
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && getStoredSessionId() === sessionId;
     const timer = window.setTimeout(() => {
@@ -75,7 +81,7 @@ export function PlanReviewCard({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [sessionId, workflowId, version, hash, status, plan, validationKey, legacyTextPlan]);
+  }, [sessionId, workflowId, version, hash, status, plan, validationKey, legacyTextPlan, initialVoiceValidation]);
 
   function setPlan(next: ProposedActionPlan) {
     setDraft(next);
@@ -519,9 +525,11 @@ export function PlanReviewCard({
                     }}
                     className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-300"
                   >
-                    <option value="IN_APP_ALERT">IN_APP_ALERT</option>
-                    <option value="EMAIL_SIMULATED">EMAIL_SIMULATED</option>
-                    <option value="SLACK_SIMULATED">Slack (demo delivery policy)</option>
+                    <option value="IN_APP_ALERT">In-app alert</option>
+                    <option value="EMAIL_SIMULATED">Email (simulated)</option>
+                    <option value="SLACK_SIMULATED">
+                        {reference?.slack_live_enabled ? "Slack (operator dispatch)" : "Slack (simulated)"}
+                      </option>
                   </select>
                   </label>
                   <input

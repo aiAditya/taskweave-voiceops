@@ -6,6 +6,7 @@ from app.domain.models import (
     DeliveryCondition,
     DeliveryRecord,
     DeliveryStatus,
+    NotificationChannel,
     NotificationDraft,
     NotificationSeverity,
     Order,
@@ -24,6 +25,8 @@ from app.modules.validation.policy import (
     default_escalation_recipient,
     delivery_policy,
     escalation_recipients,
+    notification_channel_intent,
+    temperature_exception_reported,
 )
 
 
@@ -84,11 +87,15 @@ def validate_plan(
     team_members: list[TeamMember],
     existing_deliveries: list[DeliveryRecord],
     allow_policy_additions: bool = False,
+    operator_reports: tuple[str, ...] = (),
+    live_slack: bool = False,
     require_delivery_evidence: bool = False,
     described_delivery: tuple[set[str], str | None] | None = None,
 ) -> tuple[ProposedActionPlan, ValidationResult]:
     """Validate a draft against the session's authoritative data."""
     policy_additions: list[str] = []
+    eligible_ids: set[str] = set()
+    temperature_exception = temperature_exception_reported(operator_reports)
     pending_escalation: tuple[NotificationDraft, str] | None = None
     escalation_error: ValidationIssue | None = None
     blocking: list[ValidationIssue] = []
@@ -255,6 +262,7 @@ def validate_plan(
                     dr.discrepancy_quantity,
                     dr.condition.value,
                     auth_customer.tier.value if auth_customer is not None else "",
+                    temperature_exception=temperature_exception,
                 )
                 if policy.requires_escalation:
                     eligible = escalation_recipients(auth_customer, team_members)
@@ -286,6 +294,7 @@ def validate_plan(
                                             f"{policy.code} applies to {auth_order.order_code}. "
                                             f"{dr.discrepancy_quantity} {auth_order.unit} outstanding. "
                                             f"Delivery condition: {dr.condition.value}."
+                                            + (" A temperature exception was reported." if temperature_exception else "")
                                         ),
                                     ),
                                     (
@@ -363,6 +372,23 @@ def validate_plan(
             policy_additions.append(explanation)
         else:
             blocking.append(escalation_error)
+
+    if allow_policy_additions and normalized_plan.notifications:
+        requested_channels = notification_channel_intent(operator_reports)
+        if len(requested_channels) > 1:
+            normalized_plan.clarification_needed = True
+            question = "Which notification channel should this workflow use: Slack, in-app, or simulated email?"
+            if question not in normalized_plan.clarification_questions:
+                normalized_plan.clarification_questions.append(question)
+        else:
+            requested = next(iter(requested_channels), None)
+            for notification in normalized_plan.notifications:
+                default_channel = (
+                    NotificationChannel.SLACK_SIMULATED
+                    if live_slack and notification.recipient_id in eligible_ids
+                    else NotificationChannel.IN_APP_ALERT
+                )
+                notification.channel = requested or default_channel
 
     if not (normalized_plan.delivery_record or normalized_plan.follow_up_tasks or normalized_plan.notifications):
         blocking.append(ValidationIssue(

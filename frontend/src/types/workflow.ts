@@ -207,6 +207,7 @@ export interface AuditLog {
 }
 
 export interface ReferenceData {
+  slack_live_enabled: boolean;
   customers: Customer[];
   orders: Order[];
   team_members: TeamMember[];

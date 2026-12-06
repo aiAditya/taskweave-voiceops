@@ -4,6 +4,9 @@ from collections.abc import Awaitable
 from datetime import datetime, timezone
 from time import perf_counter
 
+from starlette.concurrency import run_in_threadpool
+
+from app.config import settings
 from app.domain.exceptions import (
     PlanValidationError,
     SessionNotFoundError,
@@ -137,6 +140,8 @@ class WorkflowService:
             team_members=self._repo.list_team_members(session_id),
             existing_deliveries=self._repo.list_deliveries(session_id),
             allow_policy_additions=allow_policy_additions,
+            operator_reports=workflow.operator_reports,
+            live_slack=settings.slack_live_enabled,
             require_delivery_evidence=workflow.requires_delivery_evidence,
             described_delivery=workflow.described_delivery,
         )
@@ -185,17 +190,20 @@ class WorkflowService:
             planning_ms = round((perf_counter() - planning_started) * 1000)
             transcript = plan.transcript or workflow.raw_instruction or ""
             voice_reply = plan.transcript if audio_reply else None
-            if audio_reply and (not plan.transcript.strip() or "[unclear]" in plan.transcript.casefold()):
+            is_voice_report = audio_reply or (workflow.input_type == InputType.VOICE and not clarification)
+            if is_voice_report and (not plan.transcript.strip() or "[unclear]" in plan.transcript.casefold()):
                 plan = plan.model_copy(update={
                     "clarification_needed": True,
                     "clarification_questions": [
                         *plan.clarification_questions,
-                        "Please repeat the clarification or type the exact correction.",
+                        "Please repeat the clarification or type the exact correction." if audio_reply else
+                        "Part of the recording was unclear. Repeat it or type the exact details.",
                     ],
                 })
             if audio_reply or (clarification and workflow.requires_voice_confirmation):
                 transcript = workflow.transcript
-            return self._finalize_plan(
+            return await run_in_threadpool(
+                self._finalize_plan,
                 session_id=session_id,
                 wf=workflow,
                 plan=plan,
@@ -211,7 +219,7 @@ class WorkflowService:
                 "error_message": "Planning or plan validation failed. Submit a new report to retry.",
             })
             try:
-                self._finish_planning(session_id, workflow, failed)
+                await run_in_threadpool(self._finish_planning, session_id, workflow, failed)
             except (StalePlanError, SessionNotFoundError, WorkflowNotFoundError):
                 # A concurrent state change or reset already owns the workflow.
                 pass
@@ -234,7 +242,7 @@ class WorkflowService:
         self, session_id: str, audio_bytes: bytes, content_type: str | None
     ) -> WorkflowRun:
         validated = validate_audio_upload(audio_bytes, content_type)
-        workflow = self._start_workflow(session_id, InputType.VOICE)
+        workflow = await run_in_threadpool(self._start_workflow, session_id, InputType.VOICE)
         return await self._complete_planning(
             session_id,
             workflow,
@@ -244,7 +252,7 @@ class WorkflowService:
         )
 
     async def submit_text_workflow(self, session_id: str, instruction: str) -> WorkflowRun:
-        workflow = self._start_workflow(session_id, InputType.TEXT, instruction)
+        workflow = await run_in_threadpool(self._start_workflow, session_id, InputType.TEXT, instruction)
         return await self._complete_planning(
             session_id, workflow, self._agent.plan_from_text(session_id=session_id, instruction=instruction)
         )

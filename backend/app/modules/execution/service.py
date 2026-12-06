@@ -175,6 +175,7 @@ class ExecutionService:
             existing_deliveries=snapshot.deliveries,
             require_delivery_evidence=workflow.requires_delivery_evidence,
             described_delivery=workflow.described_delivery,
+            operator_reports=workflow.operator_reports,
         )
 
         if not validation_result.valid:

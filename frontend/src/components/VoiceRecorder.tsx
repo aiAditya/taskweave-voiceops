@@ -1,4 +1,4 @@
-import { Mic, Send, Square } from "lucide-react";
+import { LoaderCircle, Mic, Send, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_SILENCE_MS,
@@ -83,32 +83,33 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
       <h2 id="report-heading" className="text-xl font-semibold tracking-tight text-white">{clarification ? "Speak or type your clarification" : "Speak or type an operational update"}</h2>
       <p className="mt-1 text-xs text-slate-400">{clarification ? "Answer the questions above. State any corrected order and quantity clearly." : "Include the order code, delivered quantity, condition and requested actions."}</p>
 
-      <div className="mt-4 flex min-h-10 flex-wrap items-center gap-2">
-        {!capturing && stage !== "preview" && (
-          <button type="button" disabled={busy} onClick={start}
-            className="mic-control inline-flex items-center gap-3 rounded-2xl bg-indigo-600 px-6 py-4 font-semibold text-white disabled:opacity-50">
-            <Mic className="h-6 w-6" aria-hidden="true" /> Start recording
+      <div className="mt-6 flex flex-col items-center gap-3 text-center">
+        {stage !== "preview" && (
+          <button
+            type="button"
+            aria-label={stage === "recording" ? "Stop recording" : "Start recording"}
+            disabled={stage !== "recording" && (busy || capturing)}
+            onClick={stage === "recording" ? () => capture.current?.stop() : start}
+            className={"mic-control grid h-20 w-20 place-items-center rounded-full text-white transition disabled:opacity-50 " +
+              (stage === "recording" ? "bg-rose-600 ring-8 ring-rose-500/20" : "bg-indigo-600 hover:bg-indigo-500")}
+          >
+            {stage === "recording" ? <Square size={25} fill="currentColor" aria-hidden="true" />
+              : capturing ? <LoaderCircle size={29} className="motion-safe:animate-spin" aria-hidden="true" />
+              : <Mic size={30} aria-hidden="true" />}
           </button>
         )}
-        {stage === "recording" && (
-          <button type="button" onClick={() => capture.current?.stop()}
-            className="inline-flex items-center gap-2 rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-white">
-            <Square className="h-4 w-4" aria-hidden="true" /> Stop recording
-          </button>
-        )}
-        {capturing && (
-          <button type="button" onClick={() => capture.current?.cancel()} className="secondary-action">
-            Cancel
-          </button>
-        )}
+        {(stage === "idle" || stage === "error") && <p className="text-sm text-slate-300">Tap to speak</p>}
+        {stage === "recording" && <p className="text-sm text-slate-300">Tap the circle to stop</p>}
+        {stage === "preview" && (busy || result === "sending") &&
+          <LoaderCircle size={30} className="text-indigo-300 motion-safe:animate-spin" aria-hidden="true" />}
         <p role="status" className="text-sm text-slate-200">
           {uploadStage === "uploading" ? "Uploading audio..."
-            : uploadStage === "processing" ? "Processing audio..."
+            : uploadStage === "processing" ? "Listening back and building your plan…"
             : stage === "permission" ? "Waiting for microphone permission..."
             : stage === "finishing" ? "Preparing preview..."
             : stage === "recording" ? (captureState.monitored
               ? captureState.speechDetected ? "Recording speech" : "Listening for speech"
-              : "Recording. Use Stop to finish.")
+              : "Listening")
             : stage === "preview" ? (result === "ready" ? "Plan ready for review" : result === "failed" ? "Analysis failed. You can retry this clip." : result === "sending" ? "Submitting audio..." : captureState.monitored ? "Preparing analysis..." : "Preview ready")
             : null}
         </p>
@@ -128,12 +129,23 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
         </div>
       )}
 
+      {capturing && (
+        <div className="mt-3 flex justify-center">
+          <button type="button" onClick={() => capture.current?.cancel()} className="secondary-action">Cancel</button>
+        </div>
+      )}
+
       {stage === "preview" && (
         <div className="mt-3 space-y-3">
           {!captureState.monitored && (
             <p className="text-xs text-amber-200">Automatic speech detection is unavailable. Listen to the preview before uploading.</p>
           )}
-          <AudioPreview blob={captureState.clip.blob} />
+          {result === "ready" ? (
+            <details className="text-sm text-slate-300">
+              <summary className="cursor-pointer">Play recording</summary>
+              <div className="mt-2"><AudioPreview blob={captureState.clip.blob} /></div>
+            </details>
+          ) : (!busy && result !== "sending" && <AudioPreview blob={captureState.clip.blob} />)}
           <div className="flex flex-wrap gap-2">
             {(result === "failed" || (!captureState.monitored && !result)) && (
             <button type="button" disabled={busy} onClick={() => void analyzeClip(captureState.clip, captureState.monitored, true)}
