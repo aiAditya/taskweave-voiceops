@@ -1386,6 +1386,16 @@ def test_live_validation_checks_edits_without_model_calls_or_writes():
         assert valid.json()["validation_result"]["valid"]
         assert valid.json()["normalized_plan"]["delivery_record"]["discrepancy_quantity"] == 4
 
+        missing = copy.deepcopy(repaired)
+        missing["notifications"][0]["recipient_id"] = ""
+        response = client.post(url, headers=headers, json=_review_payload(workflow, missing))
+        assert response.status_code == 200
+        validation = response.json()["validation_result"]
+        assert not validation["valid"]
+        assert [(issue["field"], issue["message"]) for issue in validation["blocking_errors"]] == [
+            ("notifications[0].recipient_id", "Please select a notification recipient."),
+        ]
+
         denied = client.post(url, headers={"X-Demo-Session-Id": other_sid}, json=_review_payload(workflow, repaired))
         assert denied.status_code == 404
         assert denied.json()["error"]["code"] == "WORKFLOW_NOT_FOUND"

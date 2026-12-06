@@ -273,3 +273,54 @@ def test_slack_http_classification_and_no_redirect(code, expected, monkeypatch):
 def test_webhook_destination_is_allowlisted_without_leaking_configuration(url):
     with pytest.raises(ValueError, match=r"^Invalid Slack webhook configuration[.]$"):
         slack.SlackWebhookProvider(url)
+
+
+def test_browser_operator_session_scope_csrf_expiration_and_disconnect(slack_settings, monkeypatch):
+    from app.api.v1 import slack_operator
+
+    posted = []
+    install_provider(monkeypatch, lambda message: posted.append(message) or slack.DeliveryOutcome(OutboxStatus.SENT))
+    client, repo, sid, headers, _, path, body = start_slack_workflow()
+    session_route = "https://testserver/api/v1/slack/operator-session"
+    try:
+        assert client.post(path + "/approve", headers=headers, json=body).status_code == 200
+        notification = repo.list_notifications(sid)[0]
+        dispatch_url = "https://testserver" + path + f"/notifications/{notification.notification_id}/dispatch"
+        assert client.post(session_route, headers=headers).status_code == 403
+        authorization = {**headers, "X-Slack-Operator-Token": OPERATOR}
+        assert client.post(session_route, headers={**authorization, "Sec-Fetch-Site": "cross-site"}).status_code == 403
+        connected = client.post(session_route, headers=authorization)
+        assert connected.status_code == 200
+        cookie = connected.headers["set-cookie"]
+        for attribute in ("HttpOnly", "Secure", "SameSite=strict", "Path=/", "Max-Age=900"):
+            assert attribute in cookie
+        assert OPERATOR not in cookie and OPERATOR not in connected.text
+        csrf = connected.json()["csrf_token"]
+        assert client.get(session_route, headers=headers).json()["csrf_token"] == csrf
+        assert client.get(session_route, headers={**headers, "Sec-Fetch-Site": "same-site"}).status_code == 403
+        browser = {**headers, "X-Slack-CSRF": csrf}
+        assert client.post(dispatch_url, headers=headers).status_code == 403
+        assert client.post(dispatch_url, headers={**browser, "X-Slack-CSRF": "invalid"}).status_code == 403
+        assert client.post(dispatch_url, headers={**browser, "Sec-Fetch-Site": "cross-site"}).status_code == 403
+        other = client.post("/api/v1/demo-sessions").json()["session_id"]
+        assert client.post(dispatch_url, headers={**browser, "X-Demo-Session-Id": other}).status_code == 403
+        with monkeypatch.context() as clock:
+            from types import SimpleNamespace
+
+            clock.setattr(slack_operator, "time", SimpleNamespace(
+                time=lambda: int(datetime.now(timezone.utc).timestamp()) + slack_operator.TTL_SECONDS
+            ))
+            assert client.post(dispatch_url, headers=browser).status_code == 403
+        assert posted == []
+        assert client.post(dispatch_url, headers=browser).json()["status"] == "SENT"
+        assert client.post(dispatch_url, headers=browser).json()["status"] == "SENT"
+        assert len(posted) == 1
+        assert client.delete(session_route, headers=headers).status_code == 403
+        assert client.delete(session_route, headers=browser).status_code == 200
+        assert client.get(session_route, headers=headers).json()["csrf_token"] is None
+        assert client.post(dispatch_url, headers=browser).status_code == 403
+        monkeypatch.setattr(settings, "slack_mode", "simulated")
+        assert client.get(session_route, headers=headers).json() == {"available": False, "csrf_token": None}
+        assert client.post(session_route, headers=authorization).status_code == 404
+    finally:
+        app.dependency_overrides.clear()

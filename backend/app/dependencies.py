@@ -108,12 +108,19 @@ def require_session_id(
 
 
 
-def require_slack_operator(
-    token: str | None = Header(default=None, alias="X-Slack-Operator-Token"),
-) -> None:
+def slack_operator_secret() -> bytes:
     if not settings.slack_live_enabled:
         raise DomainError("SLACK_DISABLED", "Live Slack dispatch is unavailable.", 404)
     secret = settings.slack_operator_token
     expected = secret.get_secret_value() if secret else ""
-    if len(expected) < 32 or not token or not secrets.compare_digest(token.encode(), expected.encode()):
+    if len(expected) < 32:
+        raise DomainError("SLACK_DISABLED", "Live Slack dispatch is unavailable.", 404)
+    return expected.encode()
+
+
+def require_slack_operator(
+    token: str | None = Header(default=None, alias="X-Slack-Operator-Token"),
+) -> None:
+    expected = slack_operator_secret()
+    if not token or not secrets.compare_digest(token.encode(), expected):
         raise DomainError("SLACK_OPERATOR_REQUIRED", "Slack operator authorization is required.", 403)

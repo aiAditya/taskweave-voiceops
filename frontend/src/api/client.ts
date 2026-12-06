@@ -213,12 +213,28 @@ export async function fetchAuditLogs(sessionId: string): Promise<AuditLog[]> {
   return apiFetch<AuditLog[]>("/records/audit-logs", {}, sessionId);
 }
 
+const SLACK_SESSION = "/slack/operator-session";
+
+export function slackOperatorStatus(sessionId: string) {
+  return apiFetch<{ available: boolean; csrf_token: string | null }>(SLACK_SESSION, { cache: "no-store" }, sessionId);
+}
+
+export function connectSlackOperator(sessionId: string, token: string) {
+  return apiFetch<{ csrf_token: string }>(SLACK_SESSION,
+    { method: "POST", headers: { "X-Slack-Operator-Token": token }, cache: "no-store" }, sessionId);
+}
+
+export function disconnectSlackOperator(sessionId: string, csrf: string) {
+  return apiFetch<{ disconnected: boolean }>(SLACK_SESSION,
+    { method: "DELETE", headers: { "X-Slack-CSRF": csrf }, cache: "no-store" }, sessionId);
+}
+
 export function dispatchSlackNotification(
-  sessionId: string, workflowId: string, notificationId: string, token: string,
+  sessionId: string, workflowId: string, notificationId: string, csrf: string,
 ): Promise<SlackDispatchResult> {
   return apiFetch<SlackDispatchResult>(
     "/workflows/" + encodeURIComponent(workflowId) + "/notifications/" + encodeURIComponent(notificationId) + "/dispatch",
-    { method: "POST", headers: { "X-Slack-Operator-Token": token }, cache: "no-store" },
+    { method: "POST", headers: { "X-Slack-CSRF": csrf }, cache: "no-store" },
     sessionId,
   );
 }

@@ -24,3 +24,49 @@
   .console-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); }
   .console-nav { position: sticky; top: 0; height: 100vh; align-self: start; }
 }
+
+.plan-review { container-type: inline-size; overflow-wrap: anywhere; }
+.plan-fields, .review-fields, .review-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.plan-fields > *, .review-fields > *, .review-metrics > * { min-width: 0; }
+.review-delivery { grid-column: 1 / -1; }
+.review-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan-fields input, .plan-fields select, .plan-fields textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+}
+.plan-fields textarea { resize: vertical; }
+.review-delete {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 16px;
+}
+.review-actions button, .primary-action, .secondary-action { min-height: 40px; }
+.console-input { max-width: 100%; }
+.panel { min-width: 0; overflow-wrap: anywhere; }
+
+@container (min-width: 460px) {
+  .review-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .review-delivery .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 720px) {
+  .plan-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 1000px) {
+  .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

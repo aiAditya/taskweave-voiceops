@@ -347,7 +347,11 @@ def validate_plan(
         if notif.recipient_id not in members_by_id:
             blocking.append(ValidationIssue(
                 code="INVALID_REFERENCE",
-                message=f"Notification #{idx + 1} recipient '{notif.recipient_id}' does not exist in this demo session.",
+                message=(
+                    "Please select a notification recipient."
+                    if not notif.recipient_id.strip()
+                    else f"Notification #{idx + 1} recipient '{notif.recipient_id}' does not exist in this demo session."
+                ),
                 field=f"notifications[{idx}].recipient_id",
             ))
         validate_action_orders(f"{notif.subject} {notif.message}", f"notifications[{idx}].subject")

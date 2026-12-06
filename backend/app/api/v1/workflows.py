@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel, Field
 
+from app.api.v1.slack_operator import require_dispatch_operator
 from app.config import settings
 from app.dependencies import (
     get_execution_service,
@@ -8,7 +9,6 @@ from app.dependencies import (
     rate_limit_plan_validation,
     rate_limit_planning,
     require_session_id,
-    require_slack_operator,
 )
 from app.domain.models import ExecutionResult, ProposedActionPlan, SlackDispatchResult, ValidationResult, WorkflowRun
 from app.modules.execution.service import ExecutionService
@@ -162,7 +162,7 @@ def approve_workflow(
 @router.post(
     "/{workflow_id}/notifications/{notification_id}/dispatch",
     response_model=SlackDispatchResult,
-    dependencies=[Depends(require_slack_operator)],
+    dependencies=[Depends(require_dispatch_operator)],
 )
 def dispatch_slack_notification(
     workflow_id: str,

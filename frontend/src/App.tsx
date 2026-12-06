@@ -259,14 +259,14 @@ export function App() {
   const needsClarification = activeWorkflow?.status === "NEEDS_CLARIFICATION";
   const onRefresh = () => void runOperation(() => Promise.resolve(), "Could not refresh records.");
 
-  async function sendSlack(notification: NotificationRecord, token: string) {
+  async function sendSlack(notification: NotificationRecord, csrf: string) {
     if (!session || session.session_id !== getStoredSessionId() || resetting) {
       throw new Error("Demo session changed. Reload the current records.");
     }
     const sessionId = session.session_id;
     const generation = sessionGeneration.current;
     try {
-      return await dispatchSlackNotification(sessionId, notification.workflow_id, notification.notification_id, token);
+      return await dispatchSlackNotification(sessionId, notification.workflow_id, notification.notification_id, csrf);
     } finally {
       if (generation === sessionGeneration.current && sessionId === getStoredSessionId()) {
         try {
@@ -310,7 +310,7 @@ export function App() {
           : !session ? <p className="panel p-5">Reload the page to start a demo session.</p>
           : view === "overview" ? <Overview {...records} onVoice={() => navigate("voice")} />
           : view === "voice" ? (
-            <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(240px,0.36fr)]">
+            <div className={"grid min-w-0 items-start gap-6 " + (!activeWorkflow ? "xl:grid-cols-[minmax(0,1fr)_minmax(0,300px)]" : "")}>
               <div className="min-w-0 space-y-5">
                 {!needsClarification && <VoiceRecorder key={session.session_id} busy={disabled}
                   uploadStage={voiceStage} onSubmitVoice={handleVoice} onSubmitText={handleText} />}
@@ -337,10 +337,13 @@ export function App() {
                 <WorkflowActivity workflow={activeWorkflow} stage={voiceStage}
                   execution={auditLogs.find((entry) => entry.action === "PLAN_EXECUTED") ?? null}
                   notifications={notifications} />
-                <SampleScenarios busy={disabled} onRunSample={handleText} />
+                {activeWorkflow
+                  ? <details className="panel p-4"><summary className="cursor-pointer font-medium">Sample scenarios</summary>
+                      <div className="mt-4"><SampleScenarios busy={disabled} onRunSample={handleText} /></div></details>
+                  : <SampleScenarios busy={disabled} onRunSample={handleText} />}
               </div>
             </div>
-          ) : view === "integrations" ? <SlackOperatorPanel key={session.session_id} notifications={notifications}
+          ) : view === "integrations" ? <SlackOperatorPanel key={session.session_id} sessionId={session.session_id} notifications={notifications}
               disabled={disabled} onDispatch={sendSlack} onRefresh={onRefresh} />
           : <RecordViewPanel key={view} view={view as RecordView} {...records} reference={reference} busy={disabled} onRefresh={onRefresh} />}
       </main>

@@ -79,7 +79,7 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
   }, [preview, busy]);
 
   return (
-    <section className="panel voice-panel p-5 sm:p-8" aria-labelledby="report-heading">
+    <section className="panel voice-panel p-4 sm:p-6" aria-labelledby="report-heading">
       <h2 id="report-heading" className="text-xl font-semibold tracking-tight text-white">{clarification ? "Speak or type your clarification" : "Speak or type an operational update"}</h2>
       <p className="mt-1 text-xs text-slate-400">{clarification ? "Answer the questions above. State any corrected order and quantity clearly." : "Include the order code, delivered quantity, condition and requested actions."}</p>
 
@@ -97,7 +97,7 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
           </button>
         )}
         {capturing && (
-          <button type="button" onClick={() => capture.current?.cancel()} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200">
+          <button type="button" onClick={() => capture.current?.cancel()} className="secondary-action">
             Cancel
           </button>
         )}
@@ -193,9 +193,9 @@ export function VoiceRecorder({ busy, clarification = false, uploadStage, onSubm
         <input id="typed-report" value={textInput} disabled={busy || capturing} maxLength={2000}
           onChange={(event) => setTextInput(event.target.value)}
           placeholder="Type a report, e.g. ORD-1042 delivered 8 pallets"
-          className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-sm text-slate-100" />
+          className="console-input min-w-0 flex-1" />
         <button type="submit" disabled={busy || capturing || textInput.trim().length < 3}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm text-slate-100 disabled:opacity-50">
+          className="primary-action">
           <Send className="h-4 w-4" aria-hidden="true" /> {clarification ? "Submit clarification" : "Plan"}
         </button>
       </form>

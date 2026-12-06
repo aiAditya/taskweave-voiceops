@@ -1,5 +1,6 @@
+import { connectSlackOperator, disconnectSlackOperator, slackOperatorStatus } from "../api/client";
 import { Activity, ArrowUpRight, Bell, CheckCircle2, ClipboardCheck, Package, Plug, Send } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { AuditLog, DeliveryRecord, FollowUpTask, NotificationRecord, ReferenceData, SlackDispatchResult, WorkflowRun } from "../types/workflow";
 
@@ -149,28 +150,62 @@ export function WorkflowActivity({ workflow, stage, execution, notifications }: 
   </section>;
 }
 
-export function SlackOperatorPanel({ notifications, disabled, onDispatch, onRefresh }: {
-  notifications: NotificationRecord[]; disabled: boolean; onRefresh: () => void;
-  onDispatch: (notification: NotificationRecord, token: string) => Promise<SlackDispatchResult>;
+export function SlackOperatorPanel({ sessionId, notifications, disabled, onDispatch, onRefresh }: {
+  sessionId: string; notifications: NotificationRecord[]; disabled: boolean; onRefresh: () => void;
+  onDispatch: (notification: NotificationRecord, csrf: string) => Promise<SlackDispatchResult>;
 }) {
   const [active, setActive] = useState<string | null>(null);
   const lock = useRef(false);
   const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(null);
   const live = notifications.filter((n) => n.channel === "SLACK");
 
-  async function send(event: FormEvent<HTMLFormElement>, notification: NotificationRecord) {
-    event.preventDefault();
+  const [authorization, setAuthorization] = useState<{ available: boolean; csrf_token: string | null } | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const csrf = authorization?.csrf_token;
+
+  useEffect(() => {
+    let current = true;
+    slackOperatorStatus(sessionId).then((status) => {
+      if (current) setAuthorization(status);
+    }).catch(() => {
+      if (current) setFeedback({ error: true, text: "Could not check Slack operator access." });
+    });
+    return () => { current = false; };
+  }, [sessionId]);
+
+  async function changeConnection(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
     if (disabled || lock.current) return;
-    const input = event.currentTarget.elements.namedItem("operatorCredential");
-    if (!(input instanceof HTMLInputElement)) return;
-    const token = input.value;
-    input.value = "";
-    if (!token) return;
+    const input = event?.currentTarget.elements.namedItem("operatorCredential");
+    const token = input instanceof HTMLInputElement ? input.value : null;
+    if (input instanceof HTMLInputElement) input.value = "";
+    lock.current = true;
+    setAuthBusy(true);
+    setFeedback(null);
+    try {
+      if (token) {
+        const connected = await connectSlackOperator(sessionId, token);
+        setAuthorization({ available: true, csrf_token: connected.csrf_token });
+      } else if (csrf) {
+        await disconnectSlackOperator(sessionId, csrf);
+        setAuthorization({ available: true, csrf_token: null });
+      }
+    } catch (error) {
+      setFeedback({ error: true, text: error instanceof Error ? error.message : "Could not update Slack operator access." });
+      try { setAuthorization(await slackOperatorStatus(sessionId)); } catch { /* Keep previous status if offline. */ }
+    } finally {
+      setAuthBusy(false);
+      lock.current = false;
+    }
+  }
+
+  async function send(notification: NotificationRecord) {
+    if (disabled || lock.current || !csrf) return;
     lock.current = true;
     setActive(notification.notification_id);
     setFeedback(null);
     try {
-      const outcome = await onDispatch(notification, token);
+      const outcome = await onDispatch(notification, csrf);
       setFeedback({ error: outcome.status === "FAILED" || outcome.status === "UNKNOWN", text:
         outcome.status === "UNKNOWN" ? "Delivery uncertain. Reconcile by notification ID in Slack."
           : outcome.status === "FAILED" ? "Slack delivery failed."
@@ -178,6 +213,7 @@ export function SlackOperatorPanel({ notifications, disabled, onDispatch, onRefr
           : outcome.next_attempt_at ? "Pending until " + stamp(outcome.next_attempt_at) + "." : "Already being dispatched." });
     } catch (error) {
       setFeedback({ error: true, text: error instanceof Error ? error.message : "Could not dispatch Slack notification." });
+      try { setAuthorization(await slackOperatorStatus(sessionId)); } catch { /* Keep previous status if offline. */ }
     } finally {
       lock.current = false;
       setActive(null);
@@ -189,7 +225,22 @@ export function SlackOperatorPanel({ notifications, disabled, onDispatch, onRefr
       <h2 className="flex items-center gap-2 font-semibold"><Plug size={18} className="text-indigo-300" aria-hidden="true" /> Slack operator dispatch</h2>
       <button type="button" className="secondary-action" disabled={disabled || !!active} onClick={onRefresh}>Refresh status</button>
     </div>
-    <p className="mt-2 text-sm text-slate-400">Approved live notifications go to the configured Slack channel. Each send requires the operator credential.</p>
+    <p className="mt-2 text-sm text-slate-400">Approved live notifications go to the configured Slack channel.</p>
+    <div className="mt-4">
+      {authorization?.available ? csrf ? (
+        <div className="flex flex-wrap items-center gap-4">
+          <span role="status" className="text-sm font-medium text-emerald-300">Operator connected</span>
+          <button type="button" className="secondary-action" disabled={disabled || authBusy || !!active}
+            onClick={() => void changeConnection()}>Disconnect</button>
+        </div>
+      ) : (
+        <form autoComplete="off" className="flex flex-wrap gap-4" onSubmit={(event) => void changeConnection(event)}>
+          <input type="password" autoComplete="off" name="operatorCredential" aria-label="Slack operator credential"
+            placeholder="Operator credential" required className="console-input" disabled={disabled || authBusy} />
+          <button type="submit" className="primary-action" disabled={disabled || authBusy}>Connect operator access</button>
+        </form>
+      ) : authorization && <p className="text-sm text-slate-400">Slack delivery is simulated in this environment.</p>}
+    </div>
     {feedback && <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "mt-3 text-rose-300" : "mt-3 text-slate-200"}>{feedback.text}</p>}
     {!live.length && <p className="mt-4 rounded-xl border border-dashed border-slate-700 p-4 text-sm text-slate-400">No live Slack notifications in this session.</p>}
     <div className="mt-4 space-y-3">{live.map((notice) => <article key={notice.notification_id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
@@ -201,11 +252,10 @@ export function SlackOperatorPanel({ notifications, disabled, onDispatch, onRefr
         {notice.dispatch_attempts != null ? " · Attempts: " + notice.dispatch_attempts : ""}
         {notice.delivery_updated_at ? " · Updated " + stamp(notice.delivery_updated_at) : ""}</p>
       {notice.next_attempt_at && notice.status === "PENDING" && <p className="mt-1 text-sm text-amber-200">Retry after {stamp(notice.next_attempt_at)}</p>}
-      {notice.status === "PENDING" && <form autoComplete="off" className="mt-3 flex flex-col gap-2 sm:flex-row" onSubmit={(event) => void send(event, notice)}>
-        <input type="password" autoComplete="off" name="operatorCredential" aria-label="Slack operator credential"
-          placeholder="Operator credential" required className="console-input flex-1" disabled={disabled || !!active} />
-        <button type="submit" className="primary-action" disabled={disabled || !!active}><Send size={15} aria-hidden="true" /> Send to Slack</button>
-      </form>}
+      {notice.status === "PENDING" && <button type="button" className="primary-action mt-4"
+        disabled={disabled || !!active || authBusy || !csrf} onClick={() => void send(notice)}>
+        <Send size={15} aria-hidden="true" /> Send to Slack
+      </button>}
     </article>)}</div>
   </section>;
 }

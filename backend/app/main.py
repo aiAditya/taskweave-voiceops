@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.v1 import demo_sessions, health, records, workflows
+from app.api.v1 import demo_sessions, health, records, slack_operator, workflows
 from app.config import settings
 from app.domain.exceptions import DomainError
 
@@ -45,6 +45,7 @@ app.include_router(health.router, prefix="/api/v1")
 app.include_router(demo_sessions.router, prefix="/api/v1")
 app.include_router(workflows.router, prefix="/api/v1")
 app.include_router(records.router, prefix="/api/v1")
+app.include_router(slack_operator.router, prefix="/api/v1")
 
 def resolve_static_path(root: Path, requested_path: str) -> Path:
     root = root.resolve()
